@@ -50,6 +50,7 @@ struct IOSChatRootView: View {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
                         voice.stopSpeaking()
+                        voice.stopDictation()
                         store.newChat()
                     } label: {
                         Image(systemName: "square.and.pencil")
@@ -73,7 +74,7 @@ struct IOSChatRootView: View {
             }
             .sheet(isPresented: $showCamera) {
                 IOSCameraPicker { image in
-                    store.attachedImage = image
+                    store.attachImage(image)
                 }
             }
             .onChange(of: photoPickerItem) {
@@ -81,7 +82,7 @@ struct IOSChatRootView: View {
                 Task {
                     if let data = try? await item.loadTransferable(type: Data.self),
                        let img = UIImage(data: data) {
-                        store.attachedImage = img
+                        store.attachImage(img)
                     }
                     photoPickerItem = nil
                 }

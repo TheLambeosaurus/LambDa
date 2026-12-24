@@ -167,8 +167,28 @@ struct IOSThinkSplitter: Sendable {
 
     func saveChats() {
         if let data = try? JSONEncoder().encode(chats) {
-            try? data.write(to: IOSStorage.chatsURL, options: .atomic)
+            try? data.write(to: IOSStorage.chatsURL, options: [.atomic, .completeFileProtection])
         }
+    }
+
+    func attachImage(_ image: UIImage) {
+        attachedImage = image
+        // Auto-switch to a vision-capable model if active model is text-only (e.g. Apple On-Device)
+        if let cur = activeModel, !cur.supportsVision {
+            if let vision = privateModels.first(where: \.supportsVision) ?? cloudModels.first(where: \.supportsVision) {
+                settings.selectedModelID = vision.id
+            } else {
+                errorMessage = "Active model handles text only — connect Gemini or a Vision model on your Home Mac to ask about photos."
+            }
+        }
+    }
+
+    private func normalizedHomeMacURL(_ raw: String) -> String {
+        var clean = raw.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if !clean.isEmpty && !clean.contains("://") {
+            clean = "http://" + clean
+        }
+        return clean
     }
 
     private func saveSettings() {
@@ -299,7 +319,10 @@ struct IOSThinkSplitter: Sendable {
     }
 
     func refreshHomeMacModels() async {
-        let base = settings.homeMacOllamaURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let base = normalizedHomeMacURL(settings.homeMacOllamaURL)
+        if base != settings.homeMacOllamaURL {
+            settings.homeMacOllamaURL = base
+        }
         guard !base.isEmpty, let url = URL(string: base + "/api/tags") else {
             homeMacModels = []
             homeMacOnline = false
@@ -384,9 +407,10 @@ struct IOSThinkSplitter: Sendable {
         saveChats()
 
         let history = chat.messages
+        let targetChatID = chat.id
         let mode = settings.appMode
         let apiKey = keys[model.provider] ?? ""
-        let ollamaURL = settings.homeMacOllamaURL
+        let ollamaURL = normalizedHomeMacURL(settings.homeMacOllamaURL)
         let webEnabled = settings.allowWebSearch
 
         activeTask = Task {
@@ -395,21 +419,25 @@ struct IOSThinkSplitter: Sendable {
             defer {
                 let finalContent = draft.trimmingCharacters(in: .whitespacesAndNewlines)
                 let finalThink = liveThinking.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !finalContent.isEmpty {
-                    let reply = IOSMessage(
-                        role: "assistant",
-                        content: finalContent + (Task.isCancelled ? "\n\n[Stopped]" : ""),
-                        thinking: finalThink.isEmpty ? nil : finalThink,
-                        modelLabel: model.provider == .appleOnDevice ? "Apple On-Device · Private" : "\(model.displayName) · \(model.provider.shortName)",
-                        sources: usedSources.isEmpty ? nil : usedSources
-                    )
-                    chats[0].messages.append(reply)
-                    chats[0].updatedAt = Date()
-                    saveChats()
-                    onComplete?(reply)
-                } else if chats[0].id == chat.id && !chats[0].messages.isEmpty {
-                    chats[0].messages.removeLast()
-                    prompt = finalText
+                if let targetIdx = chats.firstIndex(where: { $0.id == targetChatID }) {
+                    if !finalContent.isEmpty {
+                        let reply = IOSMessage(
+                            role: "assistant",
+                            content: finalContent + (Task.isCancelled ? "\n\n[Stopped]" : ""),
+                            thinking: finalThink.isEmpty ? nil : finalThink,
+                            modelLabel: model.provider == .appleOnDevice ? "Apple On-Device · Private" : "\(model.displayName) · \(model.provider.shortName)",
+                            sources: usedSources.isEmpty ? nil : usedSources
+                        )
+                        chats[targetIdx].messages.append(reply)
+                        chats[targetIdx].updatedAt = Date()
+                        saveChats()
+                        onComplete?(reply)
+                    } else if !chats[targetIdx].messages.isEmpty {
+                        chats[targetIdx].messages.removeLast()
+                        if currentChatID == targetChatID {
+                            prompt = finalText
+                        }
+                    }
                 }
                 draft = ""
                 liveThinking = ""

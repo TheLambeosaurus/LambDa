@@ -1754,6 +1754,18 @@ struct CompareSlot: Identifiable, Sendable {
         job?.cancel()
     }
 
+    func cleanupBeforeQuit() {
+        cancelCurrentJob()
+        compareJob?.cancel()
+        heartbeat?.cancel()
+        try? FileManager.default.removeItem(at: lease)
+        terminal.interrupt()
+        mcpHub.disconnectAll()
+        for task in pullTasks.values { task.cancel() }
+        pullTasks.removeAll()
+        save()
+    }
+
     func send() {
         let q = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !running, !q.isEmpty else { return }

@@ -394,6 +394,40 @@ import AppKit
         }
         check(dVision.activeModelSupportsVision && dVision.isUsingCloudModel, "attachImage falls back to Cloud Vision model when Ollama is offline")
 
+        // 15. LambDa 3.6 Round 2 security & polish regression checks: symlink escapes, broken symlinks, CommonJS node runner, URL-in-string highlighter
+        let secWS = FileManager.default.temporaryDirectory.appending(path: "LambDa-sec-\(UUID().uuidString)")
+        let secOutside = FileManager.default.temporaryDirectory.appending(path: "LambDa-outside-\(UUID().uuidString).txt")
+        try FileManager.default.createDirectory(at: secWS, withIntermediateDirectories: true)
+        try "SECRET_OUTSIDE_DATA\n".write(to: secOutside, atomically: true, encoding: .utf8)
+        defer {
+            try? FileManager.default.removeItem(at: secWS)
+            try? FileManager.default.removeItem(at: secOutside)
+        }
+        try FileManager.default.createSymbolicLink(at: secWS.appending(path: "escape.txt"), withDestinationURL: secOutside)
+        try FileManager.default.createSymbolicLink(atPath: secWS.appending(path: "broken.txt").path, withDestinationPath: "/nonexistent/outside/pwn.txt")
+        try "let ok = 1\n".write(to: secWS.appending(path: "Inside.swift"), atomically: true, encoding: .utf8)
+
+        let searchEsc = WorkspaceTools.prepareToolCall(id: "sec1", name: "search_code", arguments: ["query": "SECRET_OUTSIDE_DATA"], workspaceRoot: secWS, autoApproveEdits: false)
+        let writeBroken = WorkspaceTools.prepareToolCall(id: "sec2", name: "write_file", arguments: ["path": "broken.txt", "content": "nope"], workspaceRoot: secWS, autoApproveEdits: true)
+        let listedSafe = WorkspaceTools.listAllFiles(in: secWS).map(\.relativePath)
+        check(searchEsc.activity.output.hasPrefix("No matches") && !searchEsc.activity.output.contains("escape.txt"), "search_code blocks symlink escape outside workspace")
+        check(writeBroken.activity.status == .failed, "write_file blocks broken symlink pointing outside workspace")
+        check(listedSafe == ["Inside.swift"], "listAllFiles excludes escaping and broken symlinks")
+
+        let urlHighlight = SyntaxHighlighter.highlight("let u = \"https://example.com\" // real comment", language: "swift")
+        let urlStrRange = urlHighlight.range(of: "https")
+        let urlHostRange = urlHighlight.range(of: "example.com")
+        let commentRange = urlHighlight.range(of: "real comment")
+        let urlStrColor = urlStrRange.flatMap { urlHighlight[$0].appKit.foregroundColor }
+        let urlHostColor = urlHostRange.flatMap { urlHighlight[$0].appKit.foregroundColor }
+        let commentColor = commentRange.flatMap { urlHighlight[$0].appKit.foregroundColor }
+        check(urlStrColor != nil && urlStrColor == urlHostColor && urlHostColor != commentColor, "SyntaxHighlighter keeps URL inside string literal string-colored (not gray comment)")
+
+        if FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/node") || FileManager.default.isExecutableFile(atPath: "/usr/local/bin/node") {
+            let cjsRun = await WorkspaceTools.runCodeSnippet(code: "const path = require('path'); console.log(path.basename('/a/b.txt'));", language: "javascript", in: secWS)
+            check(cjsRun.exitCode == 0 && cjsRun.output.contains("b.txt"), "Code runner executes CommonJS require() JavaScript snippets cleanly")
+        }
+
         print("CodingQA Total", count, "failures", errors)
         if errors > 0 { exit(1) }
     }

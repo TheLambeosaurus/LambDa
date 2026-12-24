@@ -345,24 +345,45 @@ enum WorkspaceTools {
             candidate = canonicalRoot.appendingPathComponent(cleaned).standardizedFileURL
         }
 
-        // Resolve symlinks on the deepest existing ancestor so new files can be validated safely
-        var existing = candidate
-        var trailing: [String] = []
         let fm = FileManager.default
-        while !fm.fileExists(atPath: existing.path) {
-            let parent = existing.deletingLastPathComponent()
-            if parent.path == existing.path { break }
-            trailing.insert(existing.lastPathComponent, at: 0)
-            existing = parent
+        let rootPath = canonicalRoot.path.hasSuffix("/") ? String(canonicalRoot.path.dropLast()) : canonicalRoot.path
+        func isInsideRoot(_ path: String) -> Bool {
+            path == rootPath || path.hasPrefix(rootPath + "/")
         }
-        var resolved = existing.resolvingSymlinksInPath()
+
+        // Explicitly inspect every path component for symlinks (including BROKEN symlinks where fileExists == false!)
+        var checkURL = candidate
+        var trailing: [String] = []
+        while true {
+            if let dest = try? fm.destinationOfSymbolicLink(atPath: checkURL.path) {
+                let targetURL: URL
+                if dest.hasPrefix("/") {
+                    targetURL = URL(fileURLWithPath: dest).standardizedFileURL
+                } else {
+                    targetURL = checkURL.deletingLastPathComponent().appendingPathComponent(dest).standardizedFileURL
+                }
+                var fullResolved = targetURL.resolvingSymlinksInPath()
+                for comp in trailing { fullResolved.appendPathComponent(comp) }
+                fullResolved = fullResolved.standardizedFileURL
+                if !isInsideRoot(fullResolved.path) {
+                    throw ChatIssue.message("Access denied: symlink '\(rawPath)' resolves outside the selected workspace.")
+                }
+                return fullResolved
+            }
+            if fm.fileExists(atPath: checkURL.path) { break }
+            let parent = checkURL.deletingLastPathComponent()
+            if parent.path == checkURL.path { break }
+            trailing.insert(checkURL.lastPathComponent, at: 0)
+            checkURL = parent
+        }
+
+        var resolved = checkURL.resolvingSymlinksInPath()
         for comp in trailing {
             resolved.appendPathComponent(comp)
         }
         resolved = resolved.standardizedFileURL
 
-        let rootPath = canonicalRoot.path.hasSuffix("/") ? String(canonicalRoot.path.dropLast()) : canonicalRoot.path
-        if resolved.path != rootPath && !resolved.path.hasPrefix(rootPath + "/") {
+        if !isInsideRoot(resolved.path) {
             throw ChatIssue.message("Access denied: path '\(rawPath)' is outside the selected workspace.")
         }
         return resolved
@@ -723,6 +744,12 @@ enum WorkspaceTools {
                     guard lines.count < limit else { return }
                     let name = item.lastPathComponent
                     if ignoredNames.contains(name) { continue }
+                    // Never follow symlinks that point outside the workspace or are broken
+                    let isSymlink = (try? item.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) ?? false
+                    if isSymlink {
+                        guard FileManager.default.fileExists(atPath: item.path),
+                              (try? resolveSafePath(item.path, root: root)) != nil else { continue }
+                    }
                     let vals = try? item.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
                     let subIsDir = vals?.isDirectory ?? false
                     let rel = relativePath(of: item, root: root)
@@ -807,9 +834,12 @@ enum WorkspaceTools {
 
             func scanFile(_ fileURL: URL) {
                 guard matches.count < maxMatches else { return }
+                // Reject symlinks escaping the workspace sandbox or broken symlinks
+                guard let safeURL = try? resolveSafePath(fileURL.path, root: root),
+                      FileManager.default.fileExists(atPath: safeURL.path) else { return }
                 if let extFilter, !extFilter.isEmpty, fileURL.pathExtension.lowercased() != extFilter { return }
-                guard let vals = try? fileURL.resourceValues(forKeys: [.fileSizeKey]), (vals.fileSize ?? 0) <= 500_000 else { return }
-                guard let data = try? Data(contentsOf: fileURL), !data.prefix(1024).contains(0),
+                guard let vals = try? safeURL.resourceValues(forKeys: [.fileSizeKey]), (vals.fileSize ?? 0) <= 500_000 else { return }
+                guard let data = try? Data(contentsOf: safeURL), !data.prefix(1024).contains(0),
                       let text = String(data: data, encoding: .utf8) else { return }
                 filesScanned += 1
                 let rel = relativePath(of: fileURL, root: root)
@@ -876,11 +906,15 @@ enum WorkspaceTools {
         for case let item as URL in enumerator {
             guard entries.count < limit else { break }
             let name = item.lastPathComponent
-            let vals = try? item.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
+            let vals = try? item.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .isSymbolicLinkKey])
             let isDir = vals?.isDirectory ?? false
             if ignoredNames.contains(name) {
                 if isDir { enumerator.skipDescendants() }
                 continue
+            }
+            if vals?.isSymbolicLink == true {
+                guard FileManager.default.fileExists(atPath: item.path),
+                      (try? resolveSafePath(item.path, root: root)) != nil else { continue }
             }
             if !isDir {
                 entries.append(WorkspaceFileEntry(
@@ -995,10 +1029,11 @@ enum WorkspaceTools {
         try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
+        let jsUsesESM = code.contains("import ") || code.contains("export ")
         let (ext, cmdPrefix): (String, String) = switch l {
         case "python", "py", "python3": ("py", "python3")
         case "swift": ("swift", "swift")
-        case "javascript", "js", "node": ("mjs", "node")
+        case "javascript", "js", "node": (jsUsesESM ? "mjs" : "js", "node")
         case "bash", "sh", "zsh", "shell": ("sh", "/bin/zsh")
         case "ruby", "rb": ("rb", "ruby")
         default: ("txt", "")

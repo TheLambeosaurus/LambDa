@@ -1778,7 +1778,15 @@ struct ThinkingDisclosureView: View {
 }
 
 #if !QA
+@MainActor final class LambDaAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillTerminate(_ notification: Notification) {
+        Desk.shared.cleanupBeforeQuit()
+    }
+}
+
 @main struct LambDaApp: App {
+    @NSApplicationDelegateAdaptor(LambDaAppDelegate.self) private var appDelegate
+
     var body: some Scene {
         Window("LambDa", id: "main") {
             Main()

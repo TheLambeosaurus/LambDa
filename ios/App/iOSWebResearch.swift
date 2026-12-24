@@ -123,10 +123,33 @@ enum IOSWebResearch {
         return String(singleLine.prefix(120))
     }
 
+    private final class SafeRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            if let nextURL = request.url, IOSWebResearch.isPublicHTTPS(nextURL) {
+                completionHandler(request)
+            } else {
+                completionHandler(nil)
+            }
+        }
+    }
+
+    private static let safeSession: URLSession = {
+        let conf = URLSessionConfiguration.ephemeral
+        conf.timeoutIntervalForRequest = 6
+        return URLSession(configuration: conf, delegate: SafeRedirectDelegate(), delegateQueue: nil)
+    }()
+
     private static func fetchData(_ url: URL) async -> Data? {
+        guard isPublicHTTPS(url) else { return nil }
         var req = URLRequest(url: url, timeoutInterval: 6)
-        req.setValue("LambDa-iOS/3.3", forHTTPHeaderField: "User-Agent")
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+        req.setValue("LambDa-iOS/3.6", forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await safeSession.data(for: req),
               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             return nil
         }

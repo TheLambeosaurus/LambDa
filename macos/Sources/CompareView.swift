@@ -86,10 +86,20 @@ struct CompareArenaView: View {
 
                     Divider()
 
-                    HStack(spacing: 0) {
-                        slotColumn(label: "Model A", slot: desk.compareSlotA)
-                        Divider()
-                        slotColumn(label: "Model B", slot: desk.compareSlotB)
+                    GeometryReader { geo in
+                        if geo.size.width < 540 {
+                            VStack(spacing: 0) {
+                                slotColumn(label: "Model A", slot: desk.compareSlotA)
+                                Divider()
+                                slotColumn(label: "Model B", slot: desk.compareSlotB)
+                            }
+                        } else {
+                            HStack(spacing: 0) {
+                                slotColumn(label: "Model A", slot: desk.compareSlotA)
+                                Divider()
+                                slotColumn(label: "Model B", slot: desk.compareSlotB)
+                            }
+                        }
                     }
                 }
             }
@@ -145,6 +155,8 @@ struct CompareArenaView: View {
             HStack(spacing: 6) {
                 Text(label)
                     .font(.system(size: 10.5, weight: .bold))
+                    .lineLimit(1)
+                    .fixedSize()
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(Color.teal.opacity(0.16), in: Capsule())
@@ -152,12 +164,14 @@ struct CompareArenaView: View {
                 Text(slot.displayName)
                     .font(.system(size: 12, weight: .semibold))
                     .lineLimit(1)
-                Spacer()
+                Spacer(minLength: 4)
                 if slot.running {
                     ProgressView().controlSize(.mini)
                 } else if let tps = slot.tokensPerSecond {
                     Text(String(format: "%.1f tok/s", tps))
                         .font(.system(size: 10, design: .monospaced))
+                        .lineLimit(1)
+                        .fixedSize()
                         .foregroundStyle(.secondary)
                 }
             }

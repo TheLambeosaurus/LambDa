@@ -894,7 +894,7 @@ struct ModelManagerSheet: View {
                 TextField("Name (e.g. sqlite)", text: $mcpName)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 135)
-                TextField("Command (e.g. npx or python3)", text: $mcpCommand)
+                TextField("Command (npx, python3)", text: $mcpCommand)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 175)
                 TextField("Arguments (space-separated)", text: $mcpArgs)

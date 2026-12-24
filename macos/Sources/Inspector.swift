@@ -518,6 +518,8 @@ struct InspectorPane: View {
                     Label(root.lastPathComponent, systemImage: "folder.fill")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.teal)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                     if let branch = desk.workspaceBranch {
                         Text(branch)
                             .font(.system(size: 11, design: .monospaced))
@@ -1062,10 +1064,12 @@ struct UnifiedDiffView: View {
                     ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                         Text(verbatim: line.isEmpty ? " " : line)
                             .font(.system(size: 12, design: .monospaced))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .foregroundStyle(lineColor(line))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 1.5)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(minWidth: geo.size.width, alignment: .leading)
                             .background(lineBackground(line))
                     }
                 }

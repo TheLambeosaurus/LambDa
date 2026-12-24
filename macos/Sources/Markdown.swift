@@ -275,10 +275,25 @@ enum SyntaxHighlighter {
         "ORDER", "BY", "GROUP", "LIMIT", "VALUES", "SET", "AND", "OR", "NOT", "NULL", "PRIMARY", "KEY"
     ]
 
+    private static let numRegex = try? NSRegularExpression(pattern: #"\b(0x[0-9a-fA-F]+|\d+(\.\d+)?)\b"#)
+    private static let typeRegex = try? NSRegularExpression(pattern: #"\b[A-Z][A-Za-z0-9_]*\b"#)
+    private static let attrRegex = try? NSRegularExpression(pattern: #"[@#][A-Za-z_][A-Za-z0-9_]*"#)
+    private static let wordRegex = try? NSRegularExpression(pattern: #"\b[A-Za-z_][A-Za-z0-9_]*\b"#)
+    private static let doubleStrRegex = try? NSRegularExpression(pattern: #""(?:\\.|[^"\\\n])*""#)
+    private static let singleStrRegex = try? NSRegularExpression(pattern: #"'(?:\\.|[^'\\\n])*'"#)
+    private static let hashCommentRegex = try? NSRegularExpression(pattern: #"#[^\n]*"#)
+    private static let sqlCommentRegex = try? NSRegularExpression(pattern: #"--[^\n]*"#)
+    private static let slashCommentRegex = try? NSRegularExpression(pattern: #"(?<!:)//[^\n]*"#)
+    private static let blockCommentRegex = try? NSRegularExpression(pattern: #"/\*[\s\S]*?\*/"#)
+
     static func highlight(_ code: String, language: String) -> AttributedString {
         let lang = language.lowercased()
         if lang == "diff" || lang == "patch" {
             return highlightDiff(code)
+        }
+        // Keep streaming & massive files silky smooth
+        if code.utf8.count > 32_000 {
+            return AttributedString(code)
         }
 
         let ns = NSMutableAttributedString(string: code, attributes: [
@@ -318,15 +333,11 @@ enum SyntaxHighlighter {
 
         let fullRange = NSRange(location: 0, length: (code as NSString).length)
 
-        // Numbers
-        applyRegex(#"\b(0x[0-9a-fA-F]+|\d+(\.\d+)?)\b"#, color: numColor, to: ns, range: fullRange)
-        // Capitalized Types (Swift/TS/Java/Rust/Python classes)
-        applyRegex(#"\b[A-Z][A-Za-z0-9_]*\b"#, color: typeColor, to: ns, range: fullRange)
-        // Decorators / Swift attributes / Macros
-        applyRegex(#"[@#][A-Za-z_][A-Za-z0-9_]*"#, color: attrColor, to: ns, range: fullRange)
+        applyCompiled(numRegex, color: numColor, to: ns, range: fullRange)
+        applyCompiled(typeRegex, color: typeColor, to: ns, range: fullRange)
+        applyCompiled(attrRegex, color: attrColor, to: ns, range: fullRange)
 
-        // Keywords
-        if let wordRegex = try? NSRegularExpression(pattern: #"\b[A-Za-z_][A-Za-z0-9_]*\b"#) {
+        if let wordRegex {
             let s = code as NSString
             for match in wordRegex.matches(in: code, range: fullRange) {
                 let word = s.substring(with: match.range)
@@ -336,20 +347,18 @@ enum SyntaxHighlighter {
             }
         }
 
-        // Strings (double & single quoted)
-        applyRegex(#""(?:\\.|[^"\\\n])*""#, color: strColor, to: ns, range: fullRange)
+        applyCompiled(doubleStrRegex, color: strColor, to: ns, range: fullRange)
         if lang == "python" || lang == "javascript" || lang == "typescript" || lang == "bash" || lang == "sh" || lang == "sql" {
-            applyRegex(#"'(?:\\.|[^'\\\n])*'"#, color: strColor, to: ns, range: fullRange)
+            applyCompiled(singleStrRegex, color: strColor, to: ns, range: fullRange)
         }
 
-        // Comments (applied last so they override keywords inside comments)
         if lang == "python" || lang == "bash" || lang == "sh" || lang == "zsh" || lang == "yaml" || lang == "toml" || lang == "ruby" {
-            applyRegex(#"#[^\n]*"#, color: commentColor, to: ns, range: fullRange)
+            applyCompiled(hashCommentRegex, color: commentColor, to: ns, range: fullRange)
         } else if lang == "sql" {
-            applyRegex(#"--[^\n]*"#, color: commentColor, to: ns, range: fullRange)
+            applyCompiled(sqlCommentRegex, color: commentColor, to: ns, range: fullRange)
         } else {
-            applyRegex(#"//[^\n]*"#, color: commentColor, to: ns, range: fullRange)
-            applyRegex(#"/\*[\s\S]*?\*/"#, color: commentColor, to: ns, range: fullRange)
+            applyCompiled(slashCommentRegex, color: commentColor, to: ns, range: fullRange)
+            applyCompiled(blockCommentRegex, color: commentColor, to: ns, range: fullRange)
         }
 
         return AttributedString(ns)
@@ -376,8 +385,8 @@ enum SyntaxHighlighter {
         return AttributedString(ns)
     }
 
-    private static func applyRegex(_ pattern: String, color: NSColor, to ns: NSMutableAttributedString, range: NSRange) {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return }
+    private static func applyCompiled(_ regex: NSRegularExpression?, color: NSColor, to ns: NSMutableAttributedString, range: NSRange) {
+        guard let regex else { return }
         for m in regex.matches(in: ns.string, range: range) {
             ns.addAttribute(.foregroundColor, value: color, range: m.range)
         }
