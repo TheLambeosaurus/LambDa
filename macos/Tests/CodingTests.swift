@@ -443,13 +443,13 @@ import AppKit
         let upgradedSettings = try JSONDecoder().decode(AppSettings.self, from: v36JSON)
         check(upgradedSettings.showRightPane == true && upgradedSettings.workbenchOnLeft == true && upgradedSettings.didUpgradeWorkbenchV37 == true, "v3.6 settings cleanly upgrade to show Browser & Output pane on left")
 
-        let v37HiddenJSON = #"{"showRightPane":false,"workbenchOnLeft":false,"didUpgradeWorkbenchV37":true}"#.data(using: .utf8)!
+        let v37HiddenJSON = #"{"showRightPane":false,"workbenchOnLeft":false,"didUpgradeWorkbenchV371":true}"#.data(using: .utf8)!
         let keptHidden = try JSONDecoder().decode(AppSettings.self, from: v37HiddenJSON)
         check(keptHidden.showRightPane == false && keptHidden.workbenchOnLeft == false, "v3.7 respects user's explicit workbench hide & right-dock preference")
 
         check(AgentBrowserController.toolSchemas.count == 8, "All 8 live Agent Browser tool schemas are registered")
-        check(AgentBrowserController.isSensitiveAction(label: "Return or replace items") && AgentBrowserController.isSensitiveAction(label: "Confirm refund"), "Sensitive browser actions (refund/return) trigger human approval gate")
-        check(!AgentBrowserController.isSensitiveAction(label: "View Order Details"), "Routine navigation clicks do not falsely trigger sensitive gate")
+        check(AgentBrowserController.isSensitiveAction(label: "Return or replace items", tag: "button", inputType: "submit") && AgentBrowserController.isSensitiveAction(label: "Confirm refund", tag: "button", inputType: "submit"), "Sensitive browser actions (refund/return) trigger human approval gate")
+        check(!AgentBrowserController.isSensitiveAction(label: "Continue", tag: "button", inputType: "submit") && !AgentBrowserController.isSensitiveAction(label: "View Order Details", tag: "a", inputType: ""), "Benign Continue/View buttons do not falsely trigger sensitive gate")
 
         // Live WKWebView AgentBrowserController test: password redaction + login detection + simulated order refund form interaction
         let testBrowser = AgentBrowserController()
@@ -470,7 +470,7 @@ import AppKit
         <h1>Order #114-1424611-4713835</h1>
         <select id="reason" aria-label="Return reason"><option value="damaged">Damaged</option><option value="changed">Changed my mind</option></select>
         <input id="note" type="text" placeholder="Additional comments">
-        <button id="refundBtn" onclick="document.getElementById('status').innerText='REFUND_SELECTED'">Select Refund Instead of Replacement</button>
+        <span class="a-button"><input id="refundBtn" class="a-button-input" type="submit" style="opacity:0;width:160px;height:36px;" aria-labelledby="refundLbl" onclick="document.getElementById('status').innerText='REFUND_SELECTED'"><span id="refundLbl">Select Refund Instead of Replacement</span></span>
         <div id="status">PENDING</div>
         </body></html>
         """
@@ -480,7 +480,7 @@ import AppKit
         let selRes = await testBrowser.selectDropdownOption(elementID: 1, option: "Changed my mind")
         let typeRes = await testBrowser.typeIntoElement(elementID: 2, text: "Prefer refund please", submit: false)
         let clickRes = await testBrowser.clickElement(elementID: 3, textFallback: nil, bypassApprovalForTests: true)
-        check(selRes.ok && typeRes.ok && clickRes.ok && clickRes.output.contains("REFUND_SELECTED"), "AgentBrowser selects dropdown, types note, and clicks Refund button cleanly")
+        check(selRes.ok && typeRes.ok && clickRes.ok && clickRes.output.contains("REFUND_SELECTED") && clickRes.summary.contains("Select Refund Instead"), "AgentBrowser selects dropdown, types note, resolves Amazon aria-labelledby label & clicks Refund cleanly")
 
         // Research artifacts surface inside Output tab alongside code/diffs
         let dRes = Desk()

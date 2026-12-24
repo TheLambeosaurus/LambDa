@@ -9,6 +9,7 @@ struct Main: View {
     @ObservedObject var browser = Desk.shared.browser
     @State private var showLeftSidebar = true
     @State private var isCompactWidth = false
+    @State private var compactAutoHiddenWorkbench = false
     @State private var showParamsPopover = false
     @State private var showFilePickerPopover = false
     @State private var filePickerSearch = ""
@@ -25,6 +26,7 @@ struct Main: View {
     @FocusState private var composerFocused: Bool
 
     private var isEverydayMode: Bool { d.settings.experienceMode == .everyday }
+    private var showWorkbenchPane: Bool { d.settings.showRightPane && !compactAutoHiddenWorkbench }
 
     var body: some View {
         HSplitView {
@@ -33,7 +35,7 @@ struct Main: View {
                     .frame(minWidth: 150, idealWidth: 205, maxWidth: 290)
             }
 
-            if d.settings.showRightPane && d.settings.workbenchOnLeft {
+            if showWorkbenchPane && d.settings.workbenchOnLeft {
                 InspectorPane(desk: d)
                     .frame(minWidth: 260, idealWidth: 460, maxWidth: 820)
             }
@@ -41,7 +43,7 @@ struct Main: View {
             centerChatPane
                 .frame(minWidth: 280, maxWidth: .infinity)
 
-            if d.settings.showRightPane && !d.settings.workbenchOnLeft {
+            if showWorkbenchPane && !d.settings.workbenchOnLeft {
                 InspectorPane(desk: d)
                     .frame(minWidth: 260, idealWidth: 460, maxWidth: 820)
             }
@@ -400,10 +402,17 @@ struct Main: View {
     private var codeDrawerButton: some View {
         let needsAttention = browser.waitingForUserMessage != nil || browser.pendingAction != nil
         let labelText: String = isCompactWidth
-            ? (d.settings.showRightPane ? "Hide" : "Browser")
-            : (d.settings.showRightPane ? "Hide Pane" : "Browser & Output")
+            ? (showWorkbenchPane ? "Hide" : "Browser")
+            : (showWorkbenchPane ? "Hide Pane" : "Browser & Output")
         return Button {
-            withAnimation(.easeInOut(duration: 0.16)) { d.settings.showRightPane.toggle() }
+            withAnimation(.easeInOut(duration: 0.16)) {
+                if showWorkbenchPane {
+                    d.settings.showRightPane = false
+                } else {
+                    compactAutoHiddenWorkbench = false
+                    d.settings.showRightPane = true
+                }
+            }
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: d.settings.workbenchOnLeft ? "safari" : "sidebar.right")
@@ -419,10 +428,10 @@ struct Main: View {
             .background(
                 needsAttention
                     ? Color.orange.opacity(0.16)
-                    : (d.settings.showRightPane ? Color.teal.opacity(0.14) : Color.primary.opacity(0.055)),
+                    : (showWorkbenchPane ? Color.teal.opacity(0.14) : Color.primary.opacity(0.055)),
                 in: Capsule()
             )
-            .foregroundStyle(needsAttention ? Color.orange : (d.settings.showRightPane ? Color.teal : Color.secondary))
+            .foregroundStyle(needsAttention ? Color.orange : (showWorkbenchPane ? Color.teal : Color.secondary))
         }
         .buttonStyle(.plain)
         .fixedSize()
@@ -443,13 +452,18 @@ struct Main: View {
     }
 
     private func adaptLayout(for width: CGFloat) {
+        // Ignore unmeasured initial frame (width == 0) so we never wipe saved pane preferences!
+        guard width > 80 else { return }
         let compact = width < 540
         if isCompactWidth != compact { isCompactWidth = compact }
-        if width < 540 {
+        if compact {
             if showLeftSidebar { showLeftSidebar = false }
-            if d.settings.showRightPane { d.settings.showRightPane = false }
-        } else if width < 860 && showLeftSidebar && d.settings.showRightPane {
-            showLeftSidebar = false
+            if !compactAutoHiddenWorkbench { compactAutoHiddenWorkbench = true }
+        } else {
+            if compactAutoHiddenWorkbench { compactAutoHiddenWorkbench = false }
+            if width < 860 && showLeftSidebar && d.settings.showRightPane {
+                showLeftSidebar = false
+            }
         }
     }
 

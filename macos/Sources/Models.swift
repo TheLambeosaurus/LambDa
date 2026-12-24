@@ -290,6 +290,7 @@ struct AppSettings: Codable, Equatable, Sendable {
     var showRightPane: Bool = true
     var workbenchOnLeft: Bool = true
     var didUpgradeWorkbenchV37: Bool = true
+    var didUpgradeWorkbenchV371: Bool = true
     var sendOnReturn: Bool = true
     var allowWebSearch: Bool = true
     var updateGitHubRepo: String = "TheLambeosaurus/LambDa"
@@ -297,7 +298,7 @@ struct AppSettings: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case ollamaBaseURL, selectedModel, experienceMode, codingMode, persona, contextLength, maxTokens
         case temperature, customInstructions, autoApproveReads, autoApproveEdits, showRightPane
-        case workbenchOnLeft, didUpgradeWorkbenchV37
+        case workbenchOnLeft, didUpgradeWorkbenchV37, didUpgradeWorkbenchV371
         case sendOnReturn, allowWebSearch, updateGitHubRepo
     }
 
@@ -316,16 +317,17 @@ struct AppSettings: Codable, Equatable, Sendable {
         customInstructions = try c.decodeIfPresent(String.self, forKey: .customInstructions) ?? ""
         autoApproveReads = try c.decodeIfPresent(Bool.self, forKey: .autoApproveReads) ?? true
         autoApproveEdits = try c.decodeIfPresent(Bool.self, forKey: .autoApproveEdits) ?? false
-        let upgraded = try c.decodeIfPresent(Bool.self, forKey: .didUpgradeWorkbenchV37) ?? false
+        let upgraded = try c.decodeIfPresent(Bool.self, forKey: .didUpgradeWorkbenchV371) ?? false
         if upgraded {
             showRightPane = try c.decodeIfPresent(Bool.self, forKey: .showRightPane) ?? true
             workbenchOnLeft = try c.decodeIfPresent(Bool.self, forKey: .workbenchOnLeft) ?? true
         } else {
-            // One-time v3.7 upgrade: restore the Browser & Research Output workbench visible on the left of Chat
+            // One-time upgrade: restore Browser & Research Output workbench visible on left of Chat
             showRightPane = true
             workbenchOnLeft = true
         }
         didUpgradeWorkbenchV37 = true
+        didUpgradeWorkbenchV371 = true
         sendOnReturn = try c.decodeIfPresent(Bool.self, forKey: .sendOnReturn) ?? true
         allowWebSearch = try c.decodeIfPresent(Bool.self, forKey: .allowWebSearch) ?? true
         let savedRepo = try c.decodeIfPresent(String.self, forKey: .updateGitHubRepo) ?? ""

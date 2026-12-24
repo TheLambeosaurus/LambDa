@@ -62,10 +62,11 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
         config.websiteDataStore = .default()
         #endif
         config.defaultWebpagePreferences.allowsContentJavaScript = true
+        config.defaultWebpagePreferences.preferredContentMode = .desktop
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        config.applicationNameForUserAgent = "Version/18.6 Safari/605.1.15"
 
         let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 820, height: 700), configuration: config)
-        wv.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15"
         wv.allowsBackForwardNavigationGestures = true
         self.webView = wv
 
@@ -228,7 +229,8 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
         if sensitiveKeywords.contains(where: { lower.contains($0) }) {
             return true
         }
-        if inputType.lowercased() == "submit" && !lower.contains("search") && !lower.contains("go") {
+        // Only treat explicit <input type="submit"> (not every generic <button> like "Continue") as sensitive
+        if tag.lowercased() == "input" && inputType.lowercased() == "submit" && !lower.contains("search") && !lower.contains("go") && !lower.contains("continue") && !lower.contains("next") {
             return true
         }
         return false
@@ -370,7 +372,19 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
         addressBarText = url.absoluteString
 
         await loadAndWait(url: url, timeoutSeconds: 12)
-        try? await Task.sleep(for: .milliseconds(550))
+        try? await Task.sleep(for: .milliseconds(700))
+        // Follow immediate client-side / JS browser-check redirects (e.g. Amazon /nojavascript -> /ap/signin)
+        for _ in 0..<4 {
+            let cur = (webView.url?.absoluteString ?? "").lowercased()
+            if webView.isLoading {
+                await waitForCurrentLoad(timeoutSeconds: 8)
+                try? await Task.sleep(for: .milliseconds(500))
+            } else if cur.contains("nojavascript") || cur.contains("verifying") {
+                try? await Task.sleep(for: .milliseconds(900))
+            } else {
+                break
+            }
+        }
 
         let snap = await inspectCurrentPage()
         recordVisit(url: currentURLString.isEmpty ? url.absoluteString : currentURLString, title: pageTitle, summary: snap.shortSummary)
@@ -786,9 +800,16 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
         function isVisible(el) {
           if (!el || !el.getBoundingClientRect) return false;
           var style = window.getComputedStyle(el);
-          if (!style || style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') === 0) return false;
+          if (!style || style.display === 'none' || style.visibility === 'hidden') return false;
           var r = el.getBoundingClientRect();
-          return r.width > 2 && r.height > 2;
+          if (r.width <= 2 || r.height <= 2) return false;
+          if (parseFloat(style.opacity || '1') === 0) {
+            // Allow Amazon-style transparent click-capture inputs (e.g. .a-button-input, custom radios/checkboxes)
+            var tag = (el.tagName || '').toLowerCase();
+            if (tag === 'input' && style.pointerEvents !== 'none' && r.width >= 8 && r.height >= 8) return true;
+            return false;
+          }
+          return true;
         }
 
         function clean(s, maxLen) {
@@ -959,7 +980,26 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
       document.documentElement.appendChild(ring);
 
       var idVal = parseInt(el.getAttribute('data-lambda-id') || '-1', 10);
-      var lbl = (el.getAttribute('aria-label') || el.innerText || el.value || el.title || el.placeholder || '').replace(/\s+/g, ' ').trim().slice(0, 100);
+      function resolveLabel(node) {
+        var aria = node.getAttribute('aria-label') || '';
+        if (aria) return aria;
+        var lb = node.getAttribute('aria-labelledby');
+        if (lb) {
+          var lbEl = document.getElementById(lb);
+          if (lbEl) return lbEl.innerText || lbEl.textContent || '';
+        }
+        if (node.id) {
+          var fl = document.querySelector('label[for="' + CSS.escape(node.id) + '"]');
+          if (fl) return fl.innerText || fl.textContent || '';
+        }
+        var cl = node.closest && node.closest('label');
+        if (cl) {
+          var ct = cl.innerText || cl.textContent || '';
+          if (ct.trim()) return ct;
+        }
+        return node.innerText || node.value || node.title || node.placeholder || '';
+      }
+      var lbl = String(resolveLabel(el) || '').replace(/\s+/g, ' ').trim().slice(0, 100);
       return JSON.stringify({
         found: true,
         id: idVal,
