@@ -192,17 +192,17 @@ struct InspectorPane: View {
                 Task { await desk.refreshWorkspaceState() }
             }
         } label: {
-            HStack(spacing: compact ? 4 : 5) {
+            HStack(spacing: compact ? 3.5 : 5) {
                 Image(systemName: icon)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: compact ? 10.5 : 11, weight: .medium))
                 Text(tab.rawValue)
-                    .font(.system(size: compact ? 11.5 : 12, weight: active ? .semibold : .medium))
+                    .font(.system(size: compact ? 11 : 12, weight: active ? .semibold : .medium))
                     .lineLimit(1)
                     .fixedSize()
                 if badge > 0 {
                     Text("\(badge)")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .padding(.horizontal, 5)
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .padding(.horizontal, 4.5)
                         .padding(.vertical, 1)
                         .background(
                             (tab == .browser && badge > 0) ? Color.orange.opacity(0.22) : CodexTheme.subtleHover,
@@ -212,7 +212,7 @@ struct InspectorPane: View {
                         .fixedSize()
                 }
             }
-            .padding(.horizontal, compact ? 7 : 8)
+            .padding(.horizontal, compact ? 5.5 : 7.5)
             .padding(.vertical, 5)
             .background(active ? CodexTheme.elevatedBg : Color.clear, in: RoundedRectangle(cornerRadius: 7))
             .foregroundStyle(active ? Color.primary : Color.secondary)
@@ -387,7 +387,7 @@ struct InspectorPane: View {
                                         .font(.system(size: 11.5))
                                 }
                                 .buttonStyle(.borderedProminent)
-                                .tint(.teal)
+                                .tint(.blue)
                                 .controlSize(.small)
                                 .help("Write directly to \(filename) in your active workspace")
                             }
@@ -614,7 +614,7 @@ struct InspectorPane: View {
                                     desk.openURLInBrowser(src.url)
                                 } label: {
                                     HStack(spacing: 4) {
-                                        Text("[\(idx + 1)]").fontWeight(.semibold).foregroundStyle(.teal)
+                                        Text("[\(idx + 1)]").fontWeight(.semibold).foregroundStyle(.secondary)
                                         Text(src.title.isEmpty ? (src.url.host() ?? src.url.absoluteString) : src.title)
                                             .lineLimit(1)
                                             .frame(maxWidth: 180)
@@ -622,7 +622,8 @@ struct InspectorPane: View {
                                     .font(.system(size: 11))
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
-                                    .background(Color.primary.opacity(0.06), in: Capsule())
+                                    .background(CodexTheme.cardBg, in: Capsule())
+                                    .overlay(Capsule().stroke(CodexTheme.border, lineWidth: 1))
                                 }
                                 .buttonStyle(.plain)
                                 .help("Open \(src.url.absoluteString) in LambDa Browser")
@@ -658,9 +659,9 @@ struct InspectorPane: View {
         if let root = desk.activeWorkspaceURL {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
-                    Label(root.lastPathComponent, systemImage: "folder.fill")
+                    Label(root.lastPathComponent, systemImage: "folder")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.teal)
+                        .foregroundStyle(.primary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     if let branch = desk.workspaceBranch {
@@ -695,8 +696,8 @@ struct InspectorPane: View {
                 if desk.gitChanges.isEmpty {
                     VStack(spacing: 10) {
                         Image(systemName: "checkmark.seal")
-                            .font(.system(size: 30))
-                            .foregroundStyle(.teal.opacity(0.7))
+                            .font(.system(size: 28, weight: .light))
+                            .foregroundStyle(.secondary)
                         Text("Working tree clean")
                             .font(.headline)
                         Text("Edits made by LambDa or in your editor will show up here with live unified diffs.")
@@ -780,12 +781,12 @@ struct InspectorPane: View {
                         Button {
                             desk.openWorkspaceFilePreview(rules.filename)
                         } label: {
-                            Label(rules.filename, systemImage: "book.closed.fill")
-                                .font(.system(size: 10.5, weight: .semibold))
+                            Label(rules.filename, systemImage: "book.closed")
+                                .font(.system(size: 10.5, weight: .medium))
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(Color.teal.opacity(0.15), in: Capsule())
-                                .foregroundStyle(.teal)
+                                .background(CodexTheme.elevatedBg, in: Capsule())
+                                .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
                         .help("Auto-loaded project rules active in system prompt")
@@ -810,7 +811,7 @@ struct InspectorPane: View {
                         HStack(spacing: 8) {
                             Image(systemName: fileIcon(for: entry.language))
                                 .font(.caption)
-                                .foregroundStyle(.teal)
+                                .foregroundStyle(.secondary)
                             Text(entry.relativePath)
                                 .font(.system(size: 12, design: .monospaced))
                                 .lineLimit(1)
@@ -878,7 +879,7 @@ struct InspectorPane: View {
                                                 Label(savedFlash ? "Saved" : "Save", systemImage: savedFlash ? "checkmark" : "square.and.arrow.down")
                                             }
                                             .buttonStyle(.borderedProminent)
-                                            .tint(.teal)
+                                            .tint(.blue)
                                             .controlSize(.mini)
                                             .disabled(!isDirty)
                                             .keyboardShortcut("s", modifiers: .command)
@@ -949,7 +950,7 @@ struct InspectorPane: View {
         } else if let preview = desk.previewedWorkspaceFile {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
-                    Image(systemName: "doc.text.fill").foregroundStyle(.teal).font(.caption)
+                    Image(systemName: "doc.text").foregroundStyle(.secondary).font(.caption)
                     Text(preview.path)
                         .font(.system(size: 12, weight: .semibold, design: .monospaced))
                         .lineLimit(1)
@@ -1034,23 +1035,27 @@ struct InspectorPane: View {
 
     private var emptyWorkspacePrompt: some View {
         VStack(spacing: 12) {
-            Image(systemName: "folder.badge.gearshape")
-                .font(.system(size: 34))
-                .foregroundStyle(.teal.opacity(0.75))
-            Text("No Workspace Attached")
-                .font(.headline)
-            Text("Attach a project folder so LambDa can browse files, inspect git diffs, run tests, and make surgical code edits locally.")
-                .font(.system(size: 12.5))
+            Image(systemName: "folder")
+                .font(.system(size: 30, weight: .light))
+                .foregroundStyle(.secondary)
+            Text("No Project Open")
+                .font(.system(size: 15, weight: .semibold))
+            Text("Open a project folder to browse files, inspect live git diffs, run tests, and make surgical code edits.")
+                .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 250)
             Button {
                 desk.selectWorkspaceFolder()
             } label: {
-                Label("Open Workspace Folder…", systemImage: "folder")
+                Label("Open Project Folder…", systemImage: "folder")
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(CodexTheme.primaryActionBg, in: RoundedRectangle(cornerRadius: 8))
+                    .foregroundStyle(CodexTheme.primaryActionFg)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.teal)
+            .buttonStyle(.plain)
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1069,7 +1074,7 @@ struct InspectorPane: View {
 
     private func badgeColor(for kind: OutputArtifactKind) -> Color {
         switch kind {
-        case .code: return .teal
+        case .code: return .secondary
         case .diff: return .orange
         case .command(_, _, let code, _, _, _):
             if let code { return code == 0 ? .green : .red }
@@ -1420,9 +1425,9 @@ struct StatefulTerminalPane: View {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         if terminal.entries.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("Stateful Local Terminal")
-                                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(.teal)
+                                Text("Local Terminal")
+                                    .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(.primary)
                                 Text("Supports persistent `cd`, ANSI colors, ↑/↓ command history, and Ctrl+C interrupt.")
                                     .font(.system(size: 11.5))
                                     .foregroundStyle(.secondary)
@@ -1434,7 +1439,7 @@ struct StatefulTerminalPane: View {
                                 HStack(spacing: 6) {
                                     Text(entry.cwdDisplay)
                                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(.teal)
+                                        .foregroundStyle(.secondary)
                                     Text("$ \(entry.command)")
                                         .font(.system(size: 12, weight: .semibold, design: .monospaced))
                                         .textSelection(.enabled)
@@ -1480,14 +1485,14 @@ struct StatefulTerminalPane: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(terminal.shortCWD)
                     .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.teal)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.head)
 
                 HStack(spacing: 6) {
                     Text("$")
                         .font(.system(size: 12.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(.teal)
+                        .foregroundStyle(.secondary)
                     TextField("Enter command (↑/↓ history, cd persists)…", text: $terminal.input)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12, design: .monospaced))

@@ -193,13 +193,13 @@ struct Chat: Codable, Identifiable, Sendable {
         if let custom = customTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
             return custom
         }
-        guard let first = messages.first?.content else { return "New conversation" }
+        guard let first = messages.first?.content else { return "New thread" }
         let singleLine = first
             .replacingOccurrences(of: "\n", with: " ")
             .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        if singleLine.isEmpty { return "New conversation" }
-        return String(singleLine.prefix(55))
+        if singleLine.isEmpty { return "New thread" }
+        return String(singleLine.prefix(120))
     }
 
     var workspaceName: String? {

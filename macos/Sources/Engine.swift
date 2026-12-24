@@ -282,7 +282,8 @@ enum InspectorTab: String, CaseIterable, Identifiable {
 }
 
 enum ModelManagerTab: String, CaseIterable, Identifiable {
-    case offline = "Offline (Local)"
+    case general = "General"
+    case offline = "Local Models"
     case freeOnline = "Free Online"
     case mcp = "MCP Tools"
     var id: String { rawValue }
@@ -904,6 +905,32 @@ struct CompareSlot: Identifiable, Sendable {
     }
 
     // MARK: - Workspace Management
+
+    func startInWorkspace(path: String?) {
+        guard !running else { return }
+        if let existingEmpty = chats.first(where: { $0.messages.isEmpty && $0.workspacePath == path }) {
+            current = existingEmpty.id
+            return
+        }
+        let fresh = Chat(workspacePath: path, modelOverride: settings.selectedModel)
+        chats.insert(fresh, at: 0)
+        current = fresh.id
+        save()
+        Task { await refreshWorkspaceState() }
+    }
+
+    func openNewProjectThread() {
+        guard !running else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose a project folder to open in LambDa."
+        panel.prompt = "Open Project"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        startInWorkspace(path: url.path)
+        if settings.codingMode == .chat { settings.codingMode = .agent }
+    }
 
     func selectWorkspaceFolder() {
         let panel = NSOpenPanel()

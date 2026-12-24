@@ -196,7 +196,7 @@ struct QuickAskView: View {
                     } label: {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.title3)
-                            .foregroundStyle(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Color.secondary.opacity(0.4) : Color.teal)
+                            .foregroundStyle(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Color.secondary.opacity(0.4) : Color.primary)
                     }
                     .buttonStyle(.plain)
                     .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -292,7 +292,7 @@ struct QuickAskView: View {
                             .font(.system(size: 11.5))
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(.teal)
+                    .tint(.blue)
                     .controlSize(.small)
                 }
             }

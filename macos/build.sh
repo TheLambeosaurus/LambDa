@@ -41,8 +41,8 @@ cat >"$APP_PATH/Contents/Info.plist" <<'EOF'
 <key>CFBundleExecutable</key><string>LambDa</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>LambDa.icns</string>
-<key>CFBundleVersion</key><string>19</string>
-<key>CFBundleShortVersionString</key><string>3.8</string>
+<key>CFBundleVersion</key><string>20</string>
+<key>CFBundleShortVersionString</key><string>3.9</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
 <key>NSHighResolutionCapable</key><true/>
@@ -58,4 +58,4 @@ else
   codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_PATH"
 fi
 
-echo "Built Universal $APP_PATH (3.8 build 19, macOS 14.0+, arm64 + x86_64)"
+echo "Built Universal $APP_PATH (3.9 build 20, macOS 14.0+, arm64 + x86_64)"

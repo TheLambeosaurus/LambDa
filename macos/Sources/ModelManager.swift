@@ -18,30 +18,34 @@ struct ModelManagerSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Header
+            // Unified Codex Settings & Models Header
             HStack(spacing: 12) {
-                Image(systemName: desk.modelManagerTab == .offline ? "cpu.fill" : (desk.modelManagerTab == .freeOnline ? "cloud.fill" : "puzzlepiece.extension.fill"))
-                    .font(.title2)
-                    .foregroundStyle(desk.modelManagerTab == .offline ? .teal : (desk.modelManagerTab == .freeOnline ? .blue : .purple))
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(CodexTheme.cardBg)
+                        .frame(width: 32, height: 32)
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(CodexTheme.border, lineWidth: 1))
+                    Image(systemName: headerIcon)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.primary)
+                }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Models & Tools")
-                        .font(.title3.bold())
-                    HStack(spacing: 8) {
+                    Text("Settings")
+                        .font(.system(size: 16, weight: .semibold))
+                    HStack(spacing: 6) {
                         Circle()
                             .fill((desk.ollamaOnline || desk.appleOnDeviceAvailability.isAvailable) ? Color.green : Color.orange)
-                            .frame(width: 7, height: 7)
+                            .frame(width: 6.5, height: 6.5)
                         let privateCount = desk.installedModels.count + (desk.appleOnDeviceAvailability.isAvailable ? 1 : 0)
-                        Text(privateCount > 0 ? "\(privateCount) private on-device" : "No local models ready")
+                        Text(privateCount > 0 ? "\(privateCount) local" : "No local models")
                         Text("·")
                         Text("\(desk.configuredCloudModels.count) free online")
-                            .foregroundStyle(desk.configuredCloudModels.isEmpty ? Color.secondary : Color.blue)
                         if !desk.mcpTools.isEmpty {
                             Text("·")
-                            Text("\(desk.mcpTools.count) MCP tools")
-                                .foregroundStyle(.purple)
+                            Text("\(desk.mcpTools.count) MCP")
                         }
                     }
-                    .font(.caption)
+                    .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -52,19 +56,29 @@ struct ModelManagerSheet: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 310)
+                .frame(width: 360)
 
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                    .buttonStyle(.borderedProminent)
-                    .tint(.teal)
-                    .controlSize(.small)
+                Button {
+                    dismiss()
+                } label: {
+                    Text("Done")
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(CodexTheme.primaryActionBg, in: RoundedRectangle(cornerRadius: 7))
+                        .foregroundStyle(CodexTheme.primaryActionFg)
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
             }
             .padding(16)
+            .background(CodexTheme.sidebarBg)
 
-            Divider()
+            Divider().opacity(0.6)
 
             switch desk.modelManagerTab {
+            case .general:
+                generalSettingsView
             case .offline:
                 offlineModelsView
             case .freeOnline:
@@ -73,8 +87,8 @@ struct ModelManagerSheet: View {
                 mcpServersView
             }
         }
-        .frame(width: 760, height: 640)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .frame(width: 780, height: 640)
+        .background(CodexTheme.canvasBg)
         .onAppear {
             for p in CloudProviderID.allCases {
                 draftKeys[p] = desk.providerKeys[p] ?? ""
@@ -95,6 +109,163 @@ struct ModelManagerSheet: View {
         }
     }
 
+    // MARK: - Tab 0: Unified General Settings (Codex Style)
+
+    private var headerIcon: String {
+        switch desk.modelManagerTab {
+        case .general: return "gearshape"
+        case .offline: return "cpu"
+        case .freeOnline: return "cloud"
+        case .mcp: return "puzzlepiece.extension"
+        }
+    }
+
+    private var generalSettingsView: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                settingsCard(title: "Workspace & Mode") {
+                    HStack(spacing: 16) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("Experience").font(.caption).foregroundStyle(.secondary)
+                            Picker("Experience", selection: $desk.settings.experienceMode) {
+                                ForEach(ExperienceMode.allCases) { m in Text(m.rawValue).tag(m) }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .onChange(of: desk.settings.experienceMode) {
+                                if desk.settings.experienceMode == .everyday { desk.compareMode = false }
+                            }
+                        }
+                        if desk.settings.experienceMode != .everyday {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("Coding Mode").font(.caption).foregroundStyle(.secondary)
+                                Picker("Mode", selection: $desk.settings.codingMode) {
+                                    ForEach(CodingMode.allCases) { m in Text(m.rawValue).tag(m) }
+                                }
+                                .pickerStyle(.segmented)
+                                .labelsHidden()
+                            }
+                        }
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("Persona").font(.caption).foregroundStyle(.secondary)
+                            Picker("Persona", selection: $desk.settings.persona) {
+                                ForEach(AssistantPersona.allCases) { p in Text(p.rawValue).tag(p) }
+                            }
+                            .labelsHidden()
+                        }
+                    }
+                }
+
+                settingsCard(title: "Behavior & Privacy") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle("Allow Live Browser & Web Research for local models", isOn: $desk.settings.allowWebSearch)
+                        Toggle("Auto-approve workspace file edits without prompting", isOn: $desk.settings.autoApproveEdits)
+                        Toggle("Press Return to send (Shift+Return for new line)", isOn: $desk.settings.sendOnReturn)
+                        Toggle("Confirm every browser click (not just sensitive actions)", isOn: Binding(
+                            get: { desk.browser.confirmEveryClick },
+                            set: { desk.browser.confirmEveryClick = $0 }
+                        ))
+                    }
+                    .font(.system(size: 13))
+                }
+
+                settingsCard(title: "Model Parameters") {
+                    HStack(spacing: 16) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("Context Window").font(.caption).foregroundStyle(.secondary)
+                            Picker("Context", selection: $desk.settings.contextLength) {
+                                Text("4K (Fast)").tag(4096)
+                                Text("8K (Balanced)").tag(8192)
+                                Text("16K (Large)").tag(16384)
+                                Text("32K (Heavy)").tag(32768)
+                            }
+                            .labelsHidden()
+                        }
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("Temperature").font(.caption).foregroundStyle(.secondary)
+                            Picker("Temp", selection: $desk.settings.temperature) {
+                                ForEach(TemperaturePreset.allCases) { t in Text(t.rawValue).tag(t) }
+                            }
+                            .labelsHidden()
+                        }
+                        Spacer()
+                        Button {
+                            dismiss()
+                            desk.compactCurrentChat()
+                        } label: {
+                            Label("Compact Current Thread", systemImage: "arrow.down.right.and.arrow.up.left")
+                                .font(.system(size: 12))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(desk.running || (desk.activeChat?.messages.count ?? 0) < 4)
+                    }
+                }
+
+                settingsCard(title: "Custom Instructions") {
+                    TextEditor(text: $desk.settings.customInstructions)
+                        .font(.system(size: 12.5))
+                        .frame(height: 82)
+                        .scrollContentBackground(.hidden)
+                        .padding(6)
+                        .background(CodexTheme.canvasBg, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(CodexTheme.border, lineWidth: 1))
+                }
+
+                settingsCard(title: "App Updates") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Text("LambDa v\(AppUpdater.currentVersion) · Quick-Ask ⌥Space")
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            TextField("owner/repo", text: $desk.settings.updateGitHubRepo)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .frame(width: 210)
+                            Button(desk.checkingUpdates ? "Checking…" : "Check Updates") {
+                                desk.checkForUpdates()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(desk.checkingUpdates || desk.settings.updateGitHubRepo.trimmingCharacters(in: .whitespaces).isEmpty)
+                        }
+                        if !desk.updateError.isEmpty {
+                            Text(desk.updateError).font(.caption).foregroundStyle(.orange)
+                        } else if let res = desk.updateResult {
+                            HStack(spacing: 6) {
+                                Image(systemName: res.hasUpdate ? "arrow.down.circle.fill" : "checkmark.circle.fill")
+                                    .foregroundStyle(res.hasUpdate ? .blue : .green)
+                                    .font(.caption)
+                                Text(res.hasUpdate ? "Update v\(res.latestVersion) available!" : "Up to date (v\(res.currentVersion))")
+                                    .font(.caption)
+                                Spacer()
+                                if res.hasUpdate {
+                                    Link("Download", destination: res.downloadURL)
+                                        .font(.caption.bold())
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(18)
+        }
+    }
+
+    private func settingsCard<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+            content()
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(CodexTheme.cardBg, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(CodexTheme.border, lineWidth: 1))
+    }
+
     // MARK: - Tab 1: Offline (Local Ollama)
 
     private var offlineModelsView: some View {
@@ -110,14 +281,14 @@ struct ModelManagerSheet: View {
                             desk.startLocalOllama()
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(.teal)
+                        .tint(.primary)
                         .controlSize(.small)
                     } else {
                         Button(desk.installingOllama ? desk.ollamaInstallStatus : "1-Click Install Ollama") {
                             desk.installAndStartOllama()
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(.teal)
+                        .tint(.primary)
                         .controlSize(.small)
                         .disabled(desk.installingOllama)
                     }
@@ -254,18 +425,17 @@ struct ModelManagerSheet: View {
 
             HStack(spacing: 8) {
                 Image(systemName: "arrow.down.circle")
-                    .foregroundStyle(.teal)
+                    .foregroundStyle(.secondary)
                 TextField("Pull any Ollama model tag (e.g. qwen2.5-coder:7b, mistral:7b, starcoder2:7b)…", text: $customTag)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12.5, design: .monospaced))
                     .onSubmit { pullCustom() }
                 Button("Download") { pullCustom() }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.teal)
+                    .buttonStyle(.bordered)
                     .disabled(customTag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding(12)
-            .background(Color.primary.opacity(0.03))
+            .background(CodexTheme.sidebarBg)
         }
     }
 
@@ -512,7 +682,7 @@ struct ModelManagerSheet: View {
                         .foregroundStyle(.secondary)
                     HStack(spacing: 6) {
                         capPill("Zero Downloads", color: .green)
-                        capPill("Zero API Keys", color: .teal)
+                        capPill("Zero API Keys", color: .secondary)
                         capPill("Zero Cloud Logging", color: .green)
                         capPill("Everyday & Quick Chat", color: .secondary)
                     }
@@ -596,7 +766,7 @@ struct ModelManagerSheet: View {
                         capPill(model.quantization.uppercased(), color: .secondary)
                     }
                     if !model.runner.isEmpty {
-                        capPill(model.runner.uppercased(), color: .teal)
+                        capPill(model.runner.uppercased(), color: .secondary)
                     }
                     if model.supportsTools { capPill("Tools", color: .blue) }
                     if model.supportsThinking { capPill("Think", color: .purple) }
@@ -607,7 +777,7 @@ struct ModelManagerSheet: View {
             if isActive {
                 Label("Active", systemImage: "checkmark.circle.fill")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.teal)
+                    .foregroundStyle(.primary)
             } else {
                 Button("Select") {
                     desk.selectedModel = model.name
@@ -630,12 +800,12 @@ struct ModelManagerSheet: View {
         }
         .padding(11)
         .background(
-            isActive ? Color.teal.opacity(0.09) : Color.primary.opacity(0.035),
+            isActive ? CodexTheme.elevatedBg : CodexTheme.cardBg,
             in: RoundedRectangle(cornerRadius: 10)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10)
-                .stroke(isActive ? Color.teal.opacity(0.45) : Color.primary.opacity(0.07), lineWidth: 1)
+                .stroke(isActive ? Color.primary.opacity(0.22) : CodexTheme.border, lineWidth: 1)
         )
     }
 
@@ -687,7 +857,7 @@ struct ModelManagerSheet: View {
                     if desk.selectedModel == item.tag {
                         Label("Active", systemImage: "checkmark.circle.fill")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.teal)
+                            .foregroundStyle(.primary)
                     } else {
                         Button("Use") {
                             desk.selectedModel = item.tag
@@ -702,8 +872,7 @@ struct ModelManagerSheet: View {
                     } label: {
                         Label("Download", systemImage: "arrow.down.circle")
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.teal)
+                    .buttonStyle(.bordered)
                     .controlSize(.small)
                 }
             }
@@ -711,7 +880,7 @@ struct ModelManagerSheet: View {
             if let pull {
                 VStack(alignment: .leading, spacing: 3) {
                     ProgressView(value: pull.total > 0 ? pull.fraction : 0.15)
-                        .tint(.teal)
+                        .tint(.blue)
                     HStack {
                         Text(pull.status)
                         Spacer()
@@ -725,8 +894,8 @@ struct ModelManagerSheet: View {
             }
         }
         .padding(11)
-        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.07), lineWidth: 1))
+        .background(CodexTheme.cardBg, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(CodexTheme.border, lineWidth: 1))
     }
 
     private func categoryPill(_ category: ModelCategory?, title: String) -> some View {
@@ -738,8 +907,8 @@ struct ModelManagerSheet: View {
         .font(.system(size: 11.5, weight: active ? .semibold : .medium))
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
-        .background(active ? Color.teal.opacity(0.18) : Color.primary.opacity(0.06), in: Capsule())
-        .foregroundStyle(active ? Color.teal : Color.secondary)
+        .background(active ? CodexTheme.elevatedBg : CodexTheme.cardBg, in: Capsule())
+        .foregroundStyle(active ? Color.primary : Color.secondary)
     }
 
     private func fitPill(_ fit: HardwareFit) -> some View {
@@ -767,7 +936,7 @@ struct ModelManagerSheet: View {
 
     private func tagColor(_ tag: String) -> Color {
         switch tag.lowercased() {
-        case "code", "agentic": return .teal
+        case "code", "agentic": return .secondary
         case "tools": return .blue
         case "think", "reasoning": return .purple
         case "vision": return .orange

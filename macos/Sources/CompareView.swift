@@ -11,7 +11,7 @@ struct CompareArenaView: View {
                     HStack(spacing: 8) {
                         Label("Compare", systemImage: "rectangle.split.2x1")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.teal)
+                            .foregroundStyle(.primary)
 
                         Text("A:")
                             .font(.caption.bold())
@@ -50,15 +50,15 @@ struct CompareArenaView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(Color.teal.opacity(0.06))
+            .background(CodexTheme.inspectorBg)
 
-            Divider()
+            Divider().opacity(0.6)
 
             if desk.comparePrompt.isEmpty {
                 VStack(spacing: 12) {
-                    Image(systemName: "rectangle.split.2x1.fill")
-                        .font(.system(size: 34))
-                        .foregroundStyle(.teal.opacity(0.75))
+                    Image(systemName: "rectangle.split.2x1")
+                        .font(.system(size: 30, weight: .light))
+                        .foregroundStyle(.secondary)
                     Text("Side-by-Side Model Comparison")
                         .font(.headline)
                     Text("Send one prompt below to compare two models side by side (any mix of Offline Ollama and Free Online models), then click Keep Winner to add the best reply to your chat.")
@@ -74,7 +74,7 @@ struct CompareArenaView: View {
                     HStack(spacing: 8) {
                         Text("Prompt:")
                             .font(.caption.bold())
-                            .foregroundStyle(.teal)
+                            .foregroundStyle(.secondary)
                         Text(desk.comparePrompt)
                             .font(.system(size: 12.5))
                             .lineLimit(2)
@@ -159,8 +159,8 @@ struct CompareArenaView: View {
                     .fixedSize()
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Color.teal.opacity(0.16), in: Capsule())
-                    .foregroundStyle(.teal)
+                    .background(CodexTheme.elevatedBg, in: Capsule())
+                    .foregroundStyle(.primary)
                 Text(slot.displayName)
                     .font(.system(size: 12, weight: .semibold))
                     .lineLimit(1)
@@ -210,12 +210,14 @@ struct CompareArenaView: View {
                     Button {
                         desk.keepCompareWinner(slot)
                     } label: {
-                        Label("Keep \(label) in Chat", systemImage: "checkmark.circle.fill")
+                        Label("Keep \(label) in Chat", systemImage: "checkmark")
                             .font(.system(size: 11.5, weight: .semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(CodexTheme.primaryActionBg, in: RoundedRectangle(cornerRadius: 7))
+                            .foregroundStyle(CodexTheme.primaryActionFg)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.teal)
-                    .controlSize(.small)
+                    .buttonStyle(.plain)
                 }
                 .padding(8)
                 .background(Color.primary.opacity(0.02))

@@ -2,6 +2,26 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
+// MARK: - Seamless Codex Full-Bleed Hidden Titlebar Window Configurator
+
+private struct CodexWindowConfigurator: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        DispatchQueue.main.async { configure(view.window) }
+        return view
+    }
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async { configure(nsView.window) }
+    }
+    private func configure(_ window: NSWindow?) {
+        guard let window else { return }
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.styleMask.insert(.fullSizeContentView)
+        window.isMovableByWindowBackground = false
+    }
+}
+
 // MARK: - Main Codex-Style 3-Pane Application View
 
 struct Main: View {
@@ -10,7 +30,7 @@ struct Main: View {
     @State private var showLeftSidebar = true
     @State private var isCompactWidth = false
     @State private var compactAutoHiddenWorkbench = false
-    @State private var showParamsPopover = false
+    @State private var collapsedProjects: Set<String> = []
     @State private var showFilePickerPopover = false
     @State private var filePickerSearch = ""
     @State private var confirmDeleteID: UUID? = nil
@@ -49,6 +69,8 @@ struct Main: View {
             }
         }
         .frame(minWidth: 320, minHeight: 380)
+        .ignoresSafeArea(.container, edges: .top)
+        .background(CodexWindowConfigurator())
         .background(
             GeometryReader { geo in
                 Color.clear
@@ -70,11 +92,11 @@ struct Main: View {
         .overlay {
             if isDropTargeted {
                 ZStack {
-                    Color.teal.opacity(0.12)
+                    Color.blue.opacity(0.10)
                     VStack(spacing: 10) {
-                        Image(systemName: "arrow.down.doc.fill")
-                            .font(.system(size: 38))
-                            .foregroundStyle(.teal)
+                        Image(systemName: "arrow.down.doc")
+                            .font(.system(size: 34, weight: .light))
+                            .foregroundStyle(.primary)
                         Text("Drop files, screenshots, or a project folder")
                             .font(.title3.bold())
                         Text("Folders open as your active coding workspace")
@@ -83,7 +105,7 @@ struct Main: View {
                     }
                     .padding(28)
                     .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 16))
-                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.teal, lineWidth: 2))
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.blue.opacity(0.65), lineWidth: 1.5))
                 }
                 .allowsHitTesting(false)
             }
@@ -133,19 +155,31 @@ struct Main: View {
         }
     }
 
-    // MARK: - Left Pane: Codex Threads Sidebar
+    // MARK: - Left Pane: Codex Project-Grouped Threads Sidebar
 
     private var leftSidebarPane: some View {
         VStack(spacing: 0) {
-            // Unified 44pt Codex Header Row
+            // Unified 44pt Header Row clearing macOS traffic lights cleanly
             HStack(spacing: 6) {
+                Spacer()
+                sidebarToggleButton
+            }
+            .padding(.leading, 76)
+            .padding(.trailing, 10)
+            .frame(height: CodexTheme.headerHeight)
+
+            Divider().opacity(0.6)
+
+            // Codex Primary Sidebar Navigation (New thread · Open project)
+            VStack(spacing: 2) {
                 Button {
                     d.start()
                     composerFocused = true
                 } label: {
-                    HStack(spacing: 7) {
+                    HStack(spacing: 8) {
                         Image(systemName: "square.and.pencil")
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.system(size: 12.5, weight: .medium))
+                            .frame(width: 16)
                         Text("New thread")
                             .font(.system(size: 12.5, weight: .medium))
                         Spacer()
@@ -154,18 +188,40 @@ struct Main: View {
                             .foregroundStyle(.tertiary)
                     }
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 6.5)
                     .background(CodexTheme.subtleHover, in: RoundedRectangle(cornerRadius: 8))
                     .foregroundStyle(.primary)
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut("n")
                 .disabled(d.running)
-            }
-            .padding(.horizontal, 10)
-            .frame(height: CodexTheme.headerHeight)
 
-            Divider().opacity(0.6)
+                Button {
+                    d.openNewProjectThread()
+                    composerFocused = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "folder.badge.plus")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .frame(width: 16)
+                        Text("Open project")
+                            .font(.system(size: 12.5, weight: .regular))
+                        Spacer()
+                        Text("⌘O")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .foregroundStyle(.secondary)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut("o")
+                .disabled(d.running)
+            }
+            .padding(.horizontal, 8)
+            .padding(.top, 8)
 
             // Quiet Search Box
             HStack(spacing: 6) {
@@ -186,21 +242,63 @@ struct Main: View {
             .padding(.vertical, 5.5)
             .background(CodexTheme.subtleHover, in: RoundedRectangle(cornerRadius: 7))
             .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.vertical, 7)
 
-            // Grouped Threads List
+            // Project-Grouped & Chronological Threads List
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 1) {
-                    ForEach(groupedChats, id: \.title) { section in
-                        Text(section.title)
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(.tertiary)
-                            .padding(.horizontal, 14)
-                            .padding(.top, 10)
-                            .padding(.bottom, 4)
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(projectSidebarGroups) { group in
+                        let isCollapsed = collapsedProjects.contains(group.id)
+                        HStack(spacing: 5) {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.14)) {
+                                    if isCollapsed { collapsedProjects.remove(group.id) }
+                                    else { collapsedProjects.insert(group.id) }
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                                        .font(.system(size: 8.5, weight: .semibold))
+                                        .foregroundStyle(.tertiary)
+                                        .frame(width: 10)
+                                    if group.workspacePath != nil {
+                                        Image(systemName: "folder")
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Text(group.title)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 2)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
 
-                        ForEach(section.chats) { chat in
-                            sidebarChatRow(chat)
+                            if let wsPath = group.workspacePath {
+                                Button {
+                                    d.startInWorkspace(path: wsPath)
+                                    composerFocused = true
+                                } label: {
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 18, height: 18)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(d.running)
+                                .help("New thread in \(group.title)")
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.top, 9)
+                        .padding(.bottom, 3)
+
+                        if !isCollapsed {
+                            ForEach(group.chats) { chat in
+                                sidebarChatRow(chat, showFolderSubtitle: false)
+                            }
                         }
                     }
                 }
@@ -210,62 +308,62 @@ struct Main: View {
 
             Divider().opacity(0.6)
 
-            // Quiet Codex Footer: Privacy indicator + Models + Settings
-            HStack(spacing: 6) {
-                let tier = d.activePrivacyTier
-                let dotColor: Color = tier == .privateOnDevice ? .green : (tier == .cloudMayLog ? .orange : .blue)
-                Circle()
-                    .fill(dotColor)
-                    .frame(width: 6.5, height: 6.5)
-                Text(
-                    d.isUsingCloudModel
-                        ? (tier == .cloudMayLog ? "Free Cloud" : "Cloud · Safe")
-                        : "Local"
-                )
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .help(tier.explanation)
-
-                Spacer(minLength: 2)
-
-                Button {
-                    d.showModelManager = true
-                    Task { await d.refreshModels() }
-                } label: {
-                    HStack(spacing: 4) {
-                        if !d.pullingModels.isEmpty {
-                            ProgressView().controlSize(.mini)
+            // Unified Codex Settings Footer Row
+            Button {
+                d.modelManagerTab = .general
+                d.showModelManager = true
+                Task { await d.refreshModels() }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                    Text("Settings")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    if !d.pullingModels.isEmpty {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        let tier = d.activePrivacyTier
+                        let dotColor: Color = tier == .privateOnDevice ? .green : (tier == .cloudMayLog ? .orange : .blue)
+                        HStack(spacing: 5) {
+                            Circle().fill(dotColor).frame(width: 6, height: 6)
+                            Text(d.isUsingCloudModel ? "Cloud" : "Local")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
                         }
-                        Text("Models")
-                            .font(.system(size: 11, weight: .medium))
-                            .lineLimit(1)
-                            .fixedSize()
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(CodexTheme.subtleHover, in: RoundedRectangle(cornerRadius: 6))
-                    .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .keyboardShortcut("m")
-                .help("Manage Local & Free Online Models (⌘M)")
-
-                paramsPopoverButton
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 9)
+            .buttonStyle(.plain)
+            .keyboardShortcut(",")
+            .help("Settings, Local & Free Online Models, and MCP Tools (⌘,)")
+
+            // Keep ⌘M shortcut wired directly to Local Models tab
+            Button("") {
+                d.modelManagerTab = .offline
+                d.showModelManager = true
+                Task { await d.refreshModels() }
+            }
+            .keyboardShortcut("m")
+            .frame(width: 0, height: 0)
+            .opacity(0)
         }
         .background(CodexTheme.sidebarBg)
     }
 
-    private struct ChatSection {
+    private struct SidebarThreadGroup: Identifiable {
+        var id: String
         var title: String
+        var workspacePath: String?
         var chats: [Chat]
     }
 
-    private var groupedChats: [ChatSection] {
+    private var projectSidebarGroups: [SidebarThreadGroup] {
         let q = d.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let filtered = q.isEmpty ? d.chats : d.chats.filter { chat in
             chat.title.localizedCaseInsensitiveContains(q)
@@ -273,29 +371,38 @@ struct Main: View {
                 || chat.messages.contains { $0.content.localizedCaseInsensitiveContains(q) }
         }
 
-        let cal = Calendar.current
         let pinned = filtered.filter(\.isPinned)
         let unpinned = filtered.filter { !$0.isPinned }
-        var today: [Chat] = []
-        var yesterday: [Chat] = []
-        var week: [Chat] = []
-        var older: [Chat] = []
 
-        let weekAgo = cal.date(byAdding: .day, value: -7, to: Date()) ?? Date()
-        for c in unpinned {
-            if cal.isDateInToday(c.updatedAt) { today.append(c) }
-            else if cal.isDateInYesterday(c.updatedAt) { yesterday.append(c) }
-            else if c.updatedAt >= weekAgo { week.append(c) }
-            else { older.append(c) }
+        var groups: [SidebarThreadGroup] = []
+        if !pinned.isEmpty {
+            groups.append(SidebarThreadGroup(id: "__pinned__", title: "Pinned", workspacePath: nil, chats: pinned))
         }
 
-        var sections: [ChatSection] = []
-        if !pinned.isEmpty { sections.append(ChatSection(title: "Pinned", chats: pinned)) }
-        if !today.isEmpty { sections.append(ChatSection(title: "Today", chats: today)) }
-        if !yesterday.isEmpty { sections.append(ChatSection(title: "Yesterday", chats: yesterday)) }
-        if !week.isEmpty { sections.append(ChatSection(title: "Previous 7 Days", chats: week)) }
-        if !older.isEmpty { sections.append(ChatSection(title: "Older", chats: older)) }
-        return sections
+        // Group workspace-bound threads by project folder (ordered by most recently active thread)
+        var byProject: [String: [Chat]] = [:]
+        var projectOrder: [String] = []
+        var standalone: [Chat] = []
+        for chat in unpinned {
+            if let ws = chat.workspacePath, !ws.isEmpty {
+                if byProject[ws] == nil { projectOrder.append(ws) }
+                byProject[ws, default: []].append(chat)
+            } else {
+                standalone.append(chat)
+            }
+        }
+
+        for ws in projectOrder {
+            if let list = byProject[ws], !list.isEmpty {
+                let name = URL(fileURLWithPath: ws).lastPathComponent
+                groups.append(SidebarThreadGroup(id: "proj:\(ws)", title: name, workspacePath: ws, chats: list))
+            }
+        }
+
+        if !standalone.isEmpty {
+            groups.append(SidebarThreadGroup(id: "__threads__", title: "Threads", workspacePath: nil, chats: standalone))
+        }
+        return groups
     }
 
     private func relativeTime(_ date: Date) -> String {
@@ -306,7 +413,7 @@ struct Main: View {
         return "\(secs / 86400)d"
     }
 
-    private func sidebarChatRow(_ chat: Chat) -> some View {
+    private func sidebarChatRow(_ chat: Chat, showFolderSubtitle: Bool = false) -> some View {
         let isSelected = d.current == chat.id
         return Button {
             d.current = chat.id
@@ -321,6 +428,7 @@ struct Main: View {
                     Text(chat.title)
                         .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
                         .lineLimit(1)
+                        .truncationMode(.tail)
                         .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.82))
                     Spacer(minLength: 4)
                     if isSelected && d.running {
@@ -331,7 +439,7 @@ struct Main: View {
                             .foregroundStyle(.tertiary)
                     }
                 }
-                if let ws = chat.workspaceName {
+                if showFolderSubtitle, let ws = chat.workspaceName {
                     HStack(spacing: 4) {
                         Image(systemName: "folder")
                             .font(.system(size: 9))
@@ -343,7 +451,7 @@ struct Main: View {
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 7)
+            .padding(.vertical, 6.5)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 isSelected ? CodexTheme.elevatedBg : Color.clear,
@@ -408,10 +516,11 @@ struct Main: View {
     }
 
     private var centerTopBar: some View {
-        HStack(spacing: 8) {
-            sidebarToggleButton
-
+        let showHeaderBrowserButton = !showWorkbenchPane || d.inspectorTab != .browser
+        let browserNeedsAttention = browser.waitingForUserMessage != nil || browser.pendingAction != nil
+        return HStack(spacing: 8) {
             if !showLeftSidebar {
+                sidebarToggleButton
                 Button {
                     d.start()
                     composerFocused = true
@@ -426,7 +535,7 @@ struct Main: View {
                 .help("New thread (⌘N)")
             }
 
-            // Thread Title (Codex signature)
+            // Thread Title (Codex signature — clean SwiftUI ellipsis truncation)
             let threadTitle = (d.activeChat?.messages.isEmpty == false) ? (d.activeChat?.title ?? "New thread") : "New thread"
             Text(threadTitle)
                 .font(.system(size: 13, weight: .semibold))
@@ -481,43 +590,38 @@ struct Main: View {
                 .help("Inspect \(d.gitChanges.count) modified file(s)")
             }
 
-            // Direct Browser quick toggle
-            let browserNeedsAttention = browser.waitingForUserMessage != nil || browser.pendingAction != nil
-            Button {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    if showWorkbenchPane && d.inspectorTab == .browser {
-                        d.settings.showRightPane = false
-                    } else {
+            // Direct Browser quick toggle — hidden when Right Pane is already open on Browser (zero duplication!)
+            if showHeaderBrowserButton {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
                         compactAutoHiddenWorkbench = false
                         d.inspectorTab = .browser
                         d.settings.showRightPane = true
                     }
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "safari")
-                        .font(.system(size: 12))
-                    if !isCompactWidth {
-                        Text("Browser")
-                            .font(.system(size: 11.5, weight: .medium))
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "safari")
+                            .font(.system(size: 12))
+                        if !isCompactWidth {
+                            Text("Browser")
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                        if browserNeedsAttention {
+                            Circle().fill(Color.orange).frame(width: 6, height: 6)
+                        }
                     }
-                    if browserNeedsAttention {
-                        Circle().fill(Color.orange).frame(width: 6, height: 6)
-                    }
+                    .padding(.horizontal, isCompactWidth ? 6 : 8)
+                    .padding(.vertical, 4.5)
+                    .background(
+                        browserNeedsAttention ? Color.orange.opacity(0.16) : CodexTheme.subtleHover,
+                        in: RoundedRectangle(cornerRadius: 7)
+                    )
+                    .foregroundStyle(browserNeedsAttention ? Color.orange : Color.secondary)
                 }
-                .padding(.horizontal, isCompactWidth ? 6 : 8)
-                .padding(.vertical, 4.5)
-                .background(
-                    browserNeedsAttention
-                        ? Color.orange.opacity(0.16)
-                        : ((showWorkbenchPane && d.inspectorTab == .browser) ? CodexTheme.elevatedBg : CodexTheme.subtleHover),
-                    in: RoundedRectangle(cornerRadius: 7)
-                )
-                .foregroundStyle(browserNeedsAttention ? Color.orange : ((showWorkbenchPane && d.inspectorTab == .browser) ? Color.primary : Color.secondary))
+                .buttonStyle(.plain)
+                .fixedSize()
+                .help("Open Live Browser Pane")
             }
-            .buttonStyle(.plain)
-            .fixedSize()
-            .help("Open Live Browser Pane")
 
             // Right Inspector Toggle (⌘\)
             codeDrawerButton
@@ -526,7 +630,8 @@ struct Main: View {
                 paramsPopoverButton
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.leading, showLeftSidebar ? 14 : 76)
+        .padding(.trailing, 12)
         .frame(height: CodexTheme.headerHeight)
     }
 
@@ -676,7 +781,9 @@ struct Main: View {
 
     private var paramsPopoverButton: some View {
         Button {
-            showParamsPopover.toggle()
+            d.modelManagerTab = .general
+            d.showModelManager = true
+            Task { await d.refreshModels() }
         } label: {
             Image(systemName: "gearshape")
                 .font(.system(size: 12.5))
@@ -685,138 +792,7 @@ struct Main: View {
         }
         .buttonStyle(.plain)
         .fixedSize()
-        .help("Settings & Updates")
-        .popover(isPresented: $showParamsPopover, arrowEdge: .top) {
-            parametersPopoverView
-        }
-    }
-
-    private var parametersPopoverView: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("LambDa Settings")
-                .font(.headline)
-
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Style").font(.caption).foregroundStyle(.secondary)
-                    Picker("Style", selection: $d.settings.experienceMode) {
-                        ForEach(ExperienceMode.allCases) { m in Text(m.rawValue).tag(m) }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .onChange(of: d.settings.experienceMode) {
-                        if d.settings.experienceMode == .everyday { d.compareMode = false }
-                    }
-                }
-                if !isEverydayMode {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Coding Mode").font(.caption).foregroundStyle(.secondary)
-                        Picker("Mode", selection: $d.settings.codingMode) {
-                            ForEach(CodingMode.allCases) { m in Text(m.rawValue).tag(m) }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                    }
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Assistant Persona").font(.caption).foregroundStyle(.secondary)
-                Picker("Persona", selection: $d.settings.persona) {
-                    ForEach(AssistantPersona.allCases) { p in Text(p.rawValue).tag(p) }
-                }
-                .labelsHidden()
-            }
-
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Context Window").font(.caption).foregroundStyle(.secondary)
-                    Picker("Context", selection: $d.settings.contextLength) {
-                        Text("4K (Fast)").tag(4096)
-                        Text("8K (Balanced)").tag(8192)
-                        Text("16K (Large)").tag(16384)
-                        Text("32K (Heavy)").tag(32768)
-                    }
-                    .labelsHidden()
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Temperature").font(.caption).foregroundStyle(.secondary)
-                    Picker("Temp", selection: $d.settings.temperature) {
-                        ForEach(TemperaturePreset.allCases) { t in Text(t.rawValue).tag(t) }
-                    }
-                    .labelsHidden()
-                }
-            }
-
-            Toggle("Allow local models to search the web", isOn: $d.settings.allowWebSearch)
-                .font(.system(size: 12.5))
-            Toggle("Auto-approve workspace file edits", isOn: $d.settings.autoApproveEdits)
-                .font(.system(size: 12.5))
-            Toggle("Press Return to send (Shift+Return newline)", isOn: $d.settings.sendOnReturn)
-                .font(.system(size: 12.5))
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Custom Instructions (optional)").font(.caption).foregroundStyle(.secondary)
-                TextEditor(text: $d.settings.customInstructions)
-                    .font(.system(size: 12))
-                    .frame(height: 68)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.15)))
-            }
-
-            Divider()
-
-            HStack {
-                Button {
-                    showParamsPopover = false
-                    d.compactCurrentChat()
-                } label: {
-                    Label("Compact Thread (/compact)", systemImage: "arrow.down.right.and.arrow.up.left")
-                        .font(.system(size: 11.5))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(d.running || (d.activeChat?.messages.count ?? 0) < 4)
-                Spacer()
-                Text("v\(AppUpdater.currentVersion) · ⌥Space")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-            }
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Check for Updates (GitHub Releases)").font(.caption).foregroundStyle(.secondary)
-                HStack(spacing: 6) {
-                    TextField("owner/repo", text: $d.settings.updateGitHubRepo)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 11.5, design: .monospaced))
-                    Button(d.checkingUpdates ? "…" : "Check") {
-                        d.checkForUpdates()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(d.checkingUpdates || d.settings.updateGitHubRepo.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-                if !d.updateError.isEmpty {
-                    Text(d.updateError).font(.caption2).foregroundStyle(.orange)
-                } else if let res = d.updateResult {
-                    HStack(spacing: 6) {
-                        Image(systemName: res.hasUpdate ? "arrow.down.circle.fill" : "checkmark.circle.fill")
-                            .foregroundStyle(res.hasUpdate ? .teal : .green)
-                            .font(.caption)
-                        Text(res.hasUpdate ? "Update v\(res.latestVersion) available!" : "Up to date (v\(res.currentVersion))")
-                            .font(.caption2)
-                        Spacer()
-                        if res.hasUpdate {
-                            Link("Download", destination: res.downloadURL)
-                                .font(.caption2.bold())
-                        }
-                    }
-                }
-            }
-        }
-        .padding(14)
-        .frame(width: 310)
+        .help("Settings, Models & MCP Tools (⌘,)")
     }
 
     // MARK: - Chat Transcript
@@ -1009,8 +985,8 @@ struct Main: View {
                         .font(.system(size: 14))
                         .frame(minHeight: 70, maxHeight: 160)
                         .padding(6)
-                        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.teal, lineWidth: 1.5))
+                        .background(CodexTheme.cardBg, in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.blue.opacity(0.65), lineWidth: 1.5))
                     HStack(spacing: 8) {
                         Button("Cancel") { editingMessageID = nil }
                             .controlSize(.small)
@@ -1020,7 +996,7 @@ struct Main: View {
                             d.editAndResend(messageID: msg.id, newText: updated)
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(.teal)
+                        .tint(.blue)
                         .controlSize(.small)
                     }
                 }
@@ -1093,18 +1069,6 @@ struct Main: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
                 Spacer()
-                let undoCount = d.undoableFileCount(for: msg)
-                if undoCount > 0 && !d.running && d.activeWorkspaceURL != nil {
-                    Button {
-                        confirmUndoTurnID = msg.id
-                    } label: {
-                        Label("Undo (\(undoCount))", systemImage: "arrow.uturn.backward")
-                            .font(.system(size: 10.5, weight: .medium))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    .help("Revert all \(undoCount) file(s) modified in this turn")
-                }
             }
 
             // Collapsible Thinking Trace
@@ -1112,9 +1076,9 @@ struct Main: View {
                 ThinkingDisclosureView(thinking: think, isLive: false)
             }
 
-            // Tool Activity Pills
+            // Borderless Quiet Codex Tool Traces
             if let tools = msg.toolCalls, !tools.isEmpty {
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 3) {
                     ForEach(tools) { tool in
                         inlineToolPill(tool)
                     }
@@ -1154,6 +1118,48 @@ struct Main: View {
                     focusCodeInRightPane(messageID: msg.id, language: lang, filename: filename, code: code)
                 }
             )
+
+            // Codex Turn Diff Summary Footer (when files were modified in this turn)
+            let undoCount = d.undoableFileCount(for: msg)
+            if undoCount > 0 {
+                let editTools = (msg.toolCalls ?? []).filter { $0.unifiedDiff != nil }
+                let turnAdded = editTools.reduce(0) { $0 + $1.addedLines }
+                let turnRemoved = editTools.reduce(0) { $0 + $1.removedLines }
+                HStack(spacing: 8) {
+                    Image(systemName: "doc.badge.gearshape")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                    Text("Edited \(undoCount) \(undoCount == 1 ? "file" : "files")")
+                        .font(.system(size: 12, weight: .medium))
+                    if turnAdded > 0 || turnRemoved > 0 {
+                        HStack(spacing: 4) {
+                            Text("+\(turnAdded)").foregroundStyle(.green)
+                            Text("-\(turnRemoved)").foregroundStyle(.red)
+                        }
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    }
+                    Spacer()
+                    Button("Review diff") {
+                        d.inspectorTab = .changes
+                        d.settings.showRightPane = true
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+
+                    if !d.running && d.activeWorkspaceURL != nil {
+                        Button("Undo") {
+                            confirmUndoTurnID = msg.id
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 8)
+                .background(CodexTheme.cardBg, in: RoundedRectangle(cornerRadius: 9))
+                .overlay(RoundedRectangle(cornerRadius: 9).stroke(CodexTheme.border, lineWidth: 1))
+            }
 
             // Quiet Bottom Action Strip
             HStack(spacing: 14) {
@@ -1274,10 +1280,9 @@ struct Main: View {
                     }
                 }
                 Text(tool.summary)
-                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .font(.system(size: 12, weight: .regular))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                Spacer()
                 if tool.addedLines > 0 || tool.removedLines > 0 {
                     HStack(spacing: 4) {
                         Text("+\(tool.addedLines)").foregroundStyle(.green)
@@ -1288,11 +1293,10 @@ struct Main: View {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(.tertiary)
+                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(CodexTheme.cardBg, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(CodexTheme.border, lineWidth: 1))
+            .padding(.vertical, 2.5)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -1314,7 +1318,7 @@ struct Main: View {
                 }
                 .buttonStyle(.plain)
                 .font(.caption.weight(.medium))
-                .foregroundStyle(.teal)
+                .foregroundStyle(.blue)
             }
 
             Text(approval.commandText ?? approval.activity.summary)
@@ -1322,7 +1326,7 @@ struct Main: View {
                 .padding(.horizontal, 9)
                 .padding(.vertical, 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(nsColor: .textBackgroundColor).opacity(0.8), in: RoundedRectangle(cornerRadius: 6))
+                .background(CodexTheme.cardBg, in: RoundedRectangle(cornerRadius: 6))
 
             HStack(spacing: 8) {
                 Button {
@@ -1331,7 +1335,7 @@ struct Main: View {
                     Label("Approve", systemImage: "checkmark")
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.teal)
+                .tint(.blue)
                 .controlSize(.small)
 
                 if !approval.isCommand {
@@ -1426,7 +1430,7 @@ struct Main: View {
     // MARK: - Quiet Canvas Composer (Single + Menu · Clean Pill)
 
     private var hasComposerContextChips: Bool {
-        !d.attachments.isEmpty || d.activeWorkspaceURL != nil || d.reason || !d.settings.allowWebSearch
+        !d.attachments.isEmpty || d.reason || !d.settings.allowWebSearch
     }
 
     private var composerArea: some View {
@@ -1487,40 +1491,10 @@ struct Main: View {
                 .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
             }
 
-            // Active context chips (only visible when something is attached or toggled)
+            // Active context chips (only visible when attachments or overrides are active)
             if hasComposerContextChips {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        if let wsName = d.activeChat?.workspaceName {
-                            HStack(spacing: 5) {
-                                Button {
-                                    filePickerSearch = ""
-                                    showFilePickerPopover.toggle()
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "folder.fill").font(.caption2).foregroundStyle(.teal)
-                                        Text(wsName).font(.system(size: 11, weight: .medium)).lineLimit(1)
-                                        if let br = d.workspaceBranch {
-                                            Text(br).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
-                                        }
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .popover(isPresented: $showFilePickerPopover, arrowEdge: .top) {
-                                    workspaceFilePickerPopover
-                                }
-                                Button {
-                                    d.setWorkspace(nil)
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill").font(.caption2).foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.teal.opacity(0.10), in: Capsule())
-                        }
-
                         if d.reason {
                             HStack(spacing: 4) {
                                 Image(systemName: "brain").font(.caption2).foregroundStyle(.purple)
@@ -1574,7 +1548,7 @@ struct Main: View {
                             HStack(spacing: 8) {
                                 Image(systemName: "doc.text")
                                     .font(.caption)
-                                    .foregroundStyle(.teal)
+                                    .foregroundStyle(.secondary)
                                 Text(entry.relativePath)
                                     .font(.system(size: 12, design: .monospaced))
                                     .lineLimit(1)
@@ -1591,8 +1565,8 @@ struct Main: View {
                     }
                 }
                 .padding(.bottom, 5)
-                .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.teal.opacity(0.35), lineWidth: 1))
+                .background(CodexTheme.cardBg, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(CodexTheme.border, lineWidth: 1))
             }
 
             // Iconic Codex Two-Row Composer Card
@@ -1786,10 +1760,94 @@ struct Main: View {
             .padding(.bottom, 9)
             .background(CodexTheme.cardBg, in: RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).stroke(CodexTheme.border, lineWidth: 1))
+
+            // Signature Codex Single-Line Context Footer Strip beneath Composer
+            HStack(spacing: 12) {
+                HStack(spacing: 5) {
+                    Button {
+                        if d.activeWorkspaceURL != nil {
+                            filePickerSearch = ""
+                            showFilePickerPopover.toggle()
+                        } else {
+                            d.selectWorkspaceFolder()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: d.activeWorkspaceURL != nil ? "folder" : "desktopcomputer")
+                                .font(.system(size: 10))
+                            Text(d.activeChat?.workspaceName ?? "Local")
+                                .lineLimit(1)
+                            if d.activeWorkspaceURL != nil, let br = d.workspaceBranch, !isCompactWidth {
+                                Text("(\(br))")
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .popover(isPresented: $showFilePickerPopover, arrowEdge: .top) {
+                        workspaceFilePickerPopover
+                    }
+                    .help(d.activeWorkspaceURL != nil ? "Browse workspace files" : "Open project folder (⌘O)")
+
+                    if d.activeWorkspaceURL != nil {
+                        Button {
+                            d.setWorkspace(nil)
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Detach project folder from this thread")
+                    }
+                }
+
+                if !isEverydayMode {
+                    Button {
+                        d.settings.autoApproveEdits.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: d.settings.autoApproveEdits ? "checkmark.shield" : "shield")
+                                .font(.system(size: 10))
+                            Text(d.settings.autoApproveEdits ? "Auto-approve" : "Ask before edits")
+                                .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(d.settings.autoApproveEdits ? Color.primary : Color.secondary)
+                    .help("Toggle whether file edits ask for confirmation first")
+                }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    d.modelManagerTab = d.isUsingCloudModel ? .freeOnline : .offline
+                    d.showModelManager = true
+                    Task { await d.refreshModels() }
+                } label: {
+                    let tier = d.activePrivacyTier
+                    let dotColor: Color = tier == .privateOnDevice ? .green : (tier == .cloudMayLog ? .orange : .blue)
+                    HStack(spacing: 5) {
+                        Circle().fill(dotColor).frame(width: 6, height: 6)
+                        if !isCompactWidth {
+                            Text(tier.shortLabel)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help(d.activePrivacyTier.explanation)
+            }
+            .font(.system(size: 11))
+            .padding(.horizontal, 6)
         }
         .padding(.horizontal, isCompactWidth ? 10 : 20)
         .padding(.top, 6)
-        .padding(.bottom, 14)
+        .padding(.bottom, 10)
         .frame(maxWidth: 760)
         .frame(maxWidth: .infinity)
     }
@@ -1843,9 +1901,9 @@ struct Main: View {
                     .frame(width: 24, height: 24)
                     .clipShape(RoundedRectangle(cornerRadius: 4))
             } else {
-                Image(systemName: "doc.text.fill")
+                Image(systemName: "doc.text")
                     .font(.caption)
-                    .foregroundStyle(.teal)
+                    .foregroundStyle(.secondary)
             }
             VStack(alignment: .leading, spacing: 0) {
                 Text(att.relativePath ?? att.name)
@@ -1888,7 +1946,7 @@ struct Main: View {
                 } else {
                     Image(systemName: "paperclip")
                         .font(.caption)
-                        .foregroundStyle(.teal)
+                        .foregroundStyle(.secondary)
                 }
                 Text(att.relativePath ?? att.name)
                     .font(.system(size: 11.5, weight: .medium, design: .monospaced))
@@ -1940,8 +1998,7 @@ struct Main: View {
             } label: {
                 Label("Open Project Folder", systemImage: "folder.badge.plus")
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.teal)
+            .buttonStyle(.bordered)
         }
         Button {
             d.modelManagerTab = .freeOnline
@@ -2068,6 +2125,7 @@ struct ThinkingDisclosureView: View {
         Window("LambDa", id: "main") {
             Main()
         }
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1380, height: 840)
         .windowResizability(.contentMinSize)
 
