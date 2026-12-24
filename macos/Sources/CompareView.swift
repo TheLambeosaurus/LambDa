@@ -5,30 +5,32 @@ struct CompareArenaView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Arena Header Bar (Model A vs Model B)
-            HStack(spacing: 10) {
-                Label("Compare Mode", systemImage: "rectangle.split.2x1")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.teal)
+            // Arena Header Bar (Model A vs Model B) — scrollable so it never constrains window min width
+            HStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Label("Compare", systemImage: "rectangle.split.2x1")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.teal)
 
-                Text("A:")
-                    .font(.caption.bold())
-                    .foregroundStyle(.secondary)
-                modelMenu(selection: Binding(
-                    get: { desk.settings.selectedModel },
-                    set: { desk.selectedModel = $0 }
-                ))
+                        Text("A:")
+                            .font(.caption.bold())
+                            .foregroundStyle(.secondary)
+                        modelMenu(selection: Binding(
+                            get: { desk.settings.selectedModel },
+                            set: { desk.selectedModel = $0 }
+                        ))
 
-                Text("vs")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
+                        Text("vs")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
 
-                Text("B:")
-                    .font(.caption.bold())
-                    .foregroundStyle(.secondary)
-                modelMenu(selection: $desk.compareModelB)
-
-                Spacer()
+                        Text("B:")
+                            .font(.caption.bold())
+                            .foregroundStyle(.secondary)
+                        modelMenu(selection: $desk.compareModelB)
+                    }
+                }
 
                 if !desk.comparePrompt.isEmpty {
                     Button("Clear") { desk.clearCompare() }

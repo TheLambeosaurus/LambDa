@@ -28,18 +28,18 @@ struct Main: View {
         HSplitView {
             if showLeftSidebar {
                 leftSidebarPane
-                    .frame(minWidth: 210, idealWidth: 245, maxWidth: 320)
+                    .frame(minWidth: 140, idealWidth: 225, maxWidth: 320)
             }
 
             centerChatPane
-                .frame(minWidth: 390, maxWidth: .infinity)
+                .frame(minWidth: 240, maxWidth: .infinity)
 
             if d.settings.showRightPane && !isEverydayMode {
                 InspectorPane(desk: d)
-                    .frame(minWidth: 300, idealWidth: 420, maxWidth: 680)
+                    .frame(minWidth: 200, idealWidth: 390, maxWidth: 680)
             }
         }
-        .frame(minWidth: 780, minHeight: 560)
+        .frame(minWidth: 360, minHeight: 400)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             for provider in providers {
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in
@@ -410,18 +410,32 @@ struct Main: View {
     private var centerTopBar: some View {
         VStack(spacing: 0) {
             if isEverydayMode {
-                // Clean, calm Everyday Mode header tailored for non-technical family users
-                HStack(spacing: 10) {
-                    sidebarToggleButton
-                    modelPickerMenu(maxTitleWidth: 200)
-                    Spacer(minLength: 6)
-                    experienceModePicker
-                    paramsPopoverButton
+                // Clean, calm Everyday Mode header — shrinks gracefully down to 240px!
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        sidebarToggleButton
+                        modelPickerMenu(maxTitleWidth: 200)
+                        Spacer(minLength: 4)
+                        experienceModePicker
+                        paramsPopoverButton
+                    }
+                    VStack(spacing: 6) {
+                        HStack(spacing: 6) {
+                            sidebarToggleButton
+                            modelPickerMenu(maxTitleWidth: 160)
+                            Spacer(minLength: 2)
+                            paramsPopoverButton
+                        }
+                        HStack {
+                            experienceModePicker
+                            Spacer(minLength: 0)
+                        }
+                    }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
             } else {
-                // Code Mode: Adapts seamlessly between 1 sleek row (wide) and 2 clean rows (narrow with both panes open!)
+                // Code Mode: 1 row (wide) -> 2 rows (medium) -> scrollable ultra-compact 2 rows (narrow!)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
                         sidebarToggleButton
@@ -455,8 +469,29 @@ struct Main: View {
                             paramsPopoverButton
                         }
                     }
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 10)
                     .padding(.vertical, 7)
+
+                    VStack(spacing: 5) {
+                        HStack(spacing: 6) {
+                            sidebarToggleButton
+                            modelPickerMenu(maxTitleWidth: 120)
+                            Spacer(minLength: 2)
+                            rightPaneToggleButton
+                        }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                experienceModePicker
+                                workspacePickerMenu(maxTitleWidth: 110)
+                                codingModePicker
+                                thinkToggleButton
+                                compareToggleButton
+                                paramsPopoverButton
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
                 }
             }
         }
@@ -1460,86 +1495,88 @@ struct Main: View {
                 }
 
                 HStack(spacing: 8) {
-                    // Attach Files/Images/Folder
-                    Button { d.attach() } label: {
-                        Image(systemName: "paperclip")
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .disabled(d.running || d.web)
-                    .help("Attach code files, PDFs, images, or a folder")
-
-                    // Quick Workspace @File Picker
-                    if d.activeWorkspaceURL != nil {
-                        Button {
-                            filePickerSearch = ""
-                            showFilePickerPopover.toggle()
-                        } label: {
-                            HStack(spacing: 3) {
-                                Image(systemName: "at")
-                                Text("File")
-                                    .font(.system(size: 11.5, weight: .medium))
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            // Attach Files/Images/Folder
+                            Button { d.attach() } label: {
+                                Image(systemName: "paperclip")
                             }
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(Color.primary.opacity(0.06), in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
-                        .disabled(d.running || d.web)
-                        .help("Attach a file from your workspace")
-                        .popover(isPresented: $showFilePickerPopover, arrowEdge: .top) {
-                            workspaceFilePickerPopover
-                        }
-                    }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .disabled(d.running || d.web)
+                            .help("Attach code files, PDFs, images, or a folder")
 
-                    // Offline Push-to-Talk Voice Dictation
-                    Button {
-                        voice.toggle(currentText: d.prompt) { updated in
-                            d.prompt = updated
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: voice.isListening ? "mic.fill" : "mic")
-                                .foregroundStyle(voice.isListening ? .red : .secondary)
-                            if voice.isListening {
-                                Text("Listening…")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(.red)
+                            // Quick Workspace @File Picker
+                            if !isEverydayMode && d.activeWorkspaceURL != nil {
+                                Button {
+                                    filePickerSearch = ""
+                                    showFilePickerPopover.toggle()
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "at")
+                                        Text("File")
+                                            .font(.system(size: 11.5, weight: .medium))
+                                    }
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(Color.primary.opacity(0.06), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+                                .disabled(d.running || d.web)
+                                .help("Attach a file from your workspace")
+                                .popover(isPresented: $showFilePickerPopover, arrowEdge: .top) {
+                                    workspaceFilePickerPopover
+                                }
                             }
+
+                            // Offline Push-to-Talk Voice Dictation
+                            Button {
+                                voice.toggle(currentText: d.prompt) { updated in
+                                    d.prompt = updated
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: voice.isListening ? "mic.fill" : "mic")
+                                        .foregroundStyle(voice.isListening ? .red : .secondary)
+                                    if voice.isListening {
+                                        Text("Listening…")
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                            .foregroundStyle(.red)
+                                    }
+                                }
+                                .padding(.horizontal, voice.isListening ? 7 : 2)
+                                .padding(.vertical, 3)
+                                .background(voice.isListening ? Color.red.opacity(0.14) : Color.clear, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(d.running || d.compareRunning)
+                            .help(voice.isListening ? "Stop voice dictation" : "Offline push-to-talk voice coding")
+
+                            // Paste Screenshot from Clipboard
+                            Button {
+                                if !d.pasteImageFromClipboard() {
+                                    d.problem = "No image found on the clipboard."
+                                }
+                            } label: {
+                                Image(systemName: "photo.on.rectangle")
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .disabled(d.running || d.web)
+                            .help("Paste screenshot/image from clipboard")
+
+                            // Optional One-Shot Web Toggle
+                            Toggle(isOn: $d.web) {
+                                Label("Web", systemImage: "globe")
+                                    .font(.system(size: 11.5))
+                            }
+                            .toggleStyle(.button)
+                            .controlSize(.small)
+                            .disabled(d.running || !d.attachments.isEmpty)
+                            .help("Optional: search or fetch up to 3 public HTTPS links for next message only")
                         }
-                        .padding(.horizontal, voice.isListening ? 7 : 2)
-                        .padding(.vertical, 3)
-                        .background(voice.isListening ? Color.red.opacity(0.14) : Color.clear, in: Capsule())
                     }
-                    .buttonStyle(.plain)
-                    .disabled(d.running || d.compareRunning)
-                    .help(voice.isListening ? "Stop voice dictation" : "Offline push-to-talk voice coding")
-
-                    // Paste Screenshot from Clipboard
-                    Button {
-                        if !d.pasteImageFromClipboard() {
-                            d.problem = "No image found on the clipboard."
-                        }
-                    } label: {
-                        Image(systemName: "photo.on.rectangle")
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .disabled(d.running || d.web)
-                    .help("Paste screenshot/image from clipboard")
-
-                    // Optional One-Shot Web Toggle (off by default for 100% offline use)
-                    Toggle(isOn: $d.web) {
-                        Label("Web", systemImage: "globe")
-                            .font(.system(size: 11.5))
-                    }
-                    .toggleStyle(.button)
-                    .controlSize(.small)
-                    .disabled(d.running || !d.attachments.isEmpty)
-                    .help("Optional: search or fetch up to 3 public HTTPS links for next message only")
-
-                    Spacer()
 
                     if d.running || d.compareRunning {
                         Button {
@@ -1859,7 +1896,8 @@ struct ThinkingDisclosureView: View {
         Window("LambDa", id: "main") {
             Main()
         }
-        .defaultSize(width: 1420, height: 860)
+        .defaultSize(width: 1280, height: 800)
+        .windowResizability(.contentMinSize)
 
         MenuBarExtra("LambDa", systemImage: "sparkles.rectangle.stack") {
             QuickAskView(desk: Desk.shared)
