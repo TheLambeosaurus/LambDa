@@ -329,6 +329,9 @@ import AppKit
         print("Local model + web reply:", (webReply?.content ?? "").prefix(160))
         check(usedWebTool && hasWebSource && (webReply?.content.localizedCaseInsensitiveContains("Example Domain") ?? false), "Live local Ollama model (gemma4:12b) uses fetch_url & cites source")
 
+        // 14. LambDa 3.4 Quiet Canvas defaults
+        check(AppSettings().showRightPane == false, "Quiet Canvas defaults with right Code Drawer collapsed until needed")
+
         print("CodingQA Total", count, "failures", errors)
         if errors > 0 { exit(1) }
     }

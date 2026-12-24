@@ -2140,6 +2140,7 @@ struct CompareSlot: Identifiable, Sendable {
                             if activity.unifiedDiff != nil || activity.name == "run_command" {
                                 selectedArtifactID = "tool-\(activity.id)"
                                 inspectorTab = .output
+                                settings.showRightPane = true
                             }
 
                             if prepared.requiresApproval {

@@ -287,7 +287,7 @@ struct AppSettings: Codable, Equatable, Sendable {
     var customInstructions: String = ""
     var autoApproveReads: Bool = true
     var autoApproveEdits: Bool = false
-    var showRightPane: Bool = true
+    var showRightPane: Bool = false
     var sendOnReturn: Bool = true
     var allowWebSearch: Bool = true
     var updateGitHubRepo: String = "TheLambeosaurus/LambDa"
@@ -313,7 +313,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         customInstructions = try c.decodeIfPresent(String.self, forKey: .customInstructions) ?? ""
         autoApproveReads = try c.decodeIfPresent(Bool.self, forKey: .autoApproveReads) ?? true
         autoApproveEdits = try c.decodeIfPresent(Bool.self, forKey: .autoApproveEdits) ?? false
-        showRightPane = try c.decodeIfPresent(Bool.self, forKey: .showRightPane) ?? true
+        showRightPane = try c.decodeIfPresent(Bool.self, forKey: .showRightPane) ?? false
         sendOnReturn = try c.decodeIfPresent(Bool.self, forKey: .sendOnReturn) ?? true
         allowWebSearch = try c.decodeIfPresent(Bool.self, forKey: .allowWebSearch) ?? true
         let savedRepo = try c.decodeIfPresent(String.self, forKey: .updateGitHubRepo) ?? ""

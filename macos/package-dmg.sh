@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION="3.3"
+VERSION="3.4"
 DIST_DIR="$(cd .. && pwd)/Dist"
 STAGE_DIR="$(mktemp -d)"
 DMG_RW="$STAGE_DIR/LambDa-rw.dmg"
@@ -34,8 +34,8 @@ if [ -f "Assets/DMGBackground.png" ]; then
 fi
 
 cat >"$CONTENT_DIR/How to Install.txt" <<'EOF'
-LambDa 3.3 — Private On-Device AI + Live Web Research for macOS & iPhone!
-=========================================================================
+LambDa 3.4 — Quiet Canvas Private AI + Live Web Research for macOS & iPhone!
+============================================================================
 
 REQUIREMENTS
 - macOS 14.0 (Sonoma) or newer (Apple Silicon or Intel Mac)

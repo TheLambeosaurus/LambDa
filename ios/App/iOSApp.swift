@@ -145,26 +145,18 @@ struct IOSChatRootView: View {
                 Label("Private AI, Free Models & Setup…", systemImage: "lock.shield")
             }
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: store.isReady ? activeTier.systemIcon : "sparkles")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(tintColor)
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(tintColor)
+                    .frame(width: 8, height: 8)
                 Text(store.activeModel?.displayName ?? "Set Up LambDa")
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
-                if store.isReady {
-                    Text(activeTier.compactBadge)
-                        .font(.system(size: 10, weight: .semibold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(tintColor.opacity(0.16), in: Capsule())
-                        .foregroundStyle(tintColor)
-                }
                 Image(systemName: "chevron.down")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 11)
             .padding(.vertical, 5)
             .background(Color(.secondarySystemBackground), in: Capsule())
         }
@@ -411,48 +403,23 @@ struct IOSChatRootView: View {
                 }
                 .padding(.top, 2)
             }
-            .padding(14)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+            .padding(.vertical, 4)
         }
     }
 
     private var composerBar: some View {
         VStack(spacing: 6) {
-            if let model = store.activeModel {
-                let tier = model.provider.privacyTier
-                let tint = privacyColor(for: tier)
+            if let model = store.activeModel, model.provider.privacyTier == .cloudMayLog {
                 HStack(spacing: 6) {
-                    Image(systemName: tier.systemIcon)
+                    Image(systemName: "exclamationmark.icloud.fill")
                         .font(.caption2)
-                        .foregroundStyle(tint)
-                    Text(
-                        tier == .privateOnDevice
-                            ? (store.settings.allowWebSearch ? "Private · On-Device + Web Search" : "Private · On-Device — stays inside your iPhone")
-                            : (tier == .privateHomeWiFi
-                                ? (store.settings.allowWebSearch ? "Private · Home Wi-Fi + Web Search" : "Private · Home Wi-Fi — stays on your Home Mac")
-                                : (tier == .cloudMayLog
-                                    ? "Free cloud (\(model.provider.shortName)) may log chats — avoid private info"
-                                    : "Free cloud (\(model.provider.shortName)) · no training, sent to server"))
-                    )
-                    .font(.caption2)
-                    .foregroundStyle(tier == .cloudMayLog ? Color.orange : (tier.isPrivate ? Color.green : Color.secondary))
-                    .lineLimit(2)
+                        .foregroundStyle(.orange)
+                    Text("Free cloud (\(model.provider.shortName)) may log chats — avoid private info")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .lineLimit(2)
                     Spacer(minLength: 4)
-                    Button {
-                        store.settings.allowWebSearch.toggle()
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: store.settings.allowWebSearch ? "globe" : "wifi.slash")
-                            Text(store.settings.allowWebSearch ? "Web" : "Offline")
-                        }
-                        .font(.caption2.bold())
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(store.settings.allowWebSearch ? .teal : .secondary)
-                    .controlSize(.mini)
-                    .disabled(store.running)
-
-                    if !tier.isPrivate && store.hasPrivateModel && !store.running {
+                    if store.hasPrivateModel && !store.running {
                         Button("Use Private") {
                             store.switchToBestPrivateModel()
                         }
@@ -464,7 +431,7 @@ struct IOSChatRootView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 5)
-                .background(tint.opacity(0.09))
+                .background(Color.orange.opacity(0.09))
             }
 
             if !store.errorMessage.isEmpty {
@@ -514,6 +481,15 @@ struct IOSChatRootView: View {
                     }
                     PhotosPicker(selection: $photoPickerItem, matching: .images) {
                         Label("Choose from Photos", systemImage: "photo.on.rectangle")
+                    }
+                    Divider()
+                    Button {
+                        store.settings.allowWebSearch.toggle()
+                    } label: {
+                        Label(
+                            store.settings.allowWebSearch ? "Web Search: On" : "Web Search: Off (Offline Only)",
+                            systemImage: store.settings.allowWebSearch ? "checkmark.circle.fill" : "globe"
+                        )
                     }
                 } label: {
                     Image(systemName: "plus.circle.fill")

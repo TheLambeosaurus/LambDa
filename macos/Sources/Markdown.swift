@@ -530,12 +530,12 @@ struct CodeBlockCard: View {
                     Button {
                         onOpenInOutput(language, filename, code)
                     } label: {
-                        Label("Output", systemImage: "sidebar.right")
+                        Label("Open Drawer", systemImage: "sidebar.right")
                             .font(.system(size: 11, weight: .medium))
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .help("Inspect in right Output pane")
+                    .foregroundStyle(.teal)
+                    .help("Inspect or run in right Code Drawer")
                 }
                 Button {
                     NSPasteboard.general.clearContents()

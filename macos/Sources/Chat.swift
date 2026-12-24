@@ -28,18 +28,18 @@ struct Main: View {
         HSplitView {
             if showLeftSidebar {
                 leftSidebarPane
-                    .frame(minWidth: 140, idealWidth: 225, maxWidth: 320)
+                    .frame(minWidth: 150, idealWidth: 215, maxWidth: 300)
             }
 
             centerChatPane
-                .frame(minWidth: 240, maxWidth: .infinity)
+                .frame(minWidth: 260, maxWidth: .infinity)
 
-            if d.settings.showRightPane && !isEverydayMode {
+            if d.settings.showRightPane {
                 InspectorPane(desk: d)
-                    .frame(minWidth: 200, idealWidth: 390, maxWidth: 680)
+                    .frame(minWidth: 220, idealWidth: 380, maxWidth: 680)
             }
         }
-        .frame(minWidth: 360, minHeight: 400)
+        .frame(minWidth: 320, minHeight: 380)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             for provider in providers {
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in
@@ -117,49 +117,34 @@ struct Main: View {
         }
     }
 
-    // MARK: - Left Pane: Chats Sidebar
+    // MARK: - Left Pane: Quiet Canvas Chats Sidebar
 
     private var leftSidebarPane: some View {
         VStack(spacing: 0) {
-            // Top actions
-            HStack(spacing: 8) {
-                Button {
-                    d.start()
-                    composerFocused = true
-                } label: {
-                    Label("New Chat", systemImage: "square.and.pencil")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.teal)
-                .keyboardShortcut("n")
-                .disabled(d.running)
-
-                if !isEverydayMode {
-                    Button {
-                        d.selectWorkspaceFolder()
-                    } label: {
-                        Image(systemName: "folder.badge.plus")
-                            .padding(.vertical, 5)
-                    }
-                    .buttonStyle(.bordered)
-                    .keyboardShortcut("o")
-                    .help("Open Project Folder (⌘O)")
-                    .disabled(d.running)
-                }
+            // Calm New Chat button
+            Button {
+                d.start()
+                composerFocused = true
+            } label: {
+                Label("New Chat", systemImage: "square.and.pencil")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
             }
+            .buttonStyle(.borderedProminent)
+            .tint(.teal)
+            .keyboardShortcut("n")
+            .disabled(d.running)
             .padding(.horizontal, 10)
             .padding(.top, 10)
             .padding(.bottom, 8)
 
-            // Search Chats
+            // Subtle Search Chats
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
-                TextField("Search threads…", text: $d.searchQuery)
+                    .foregroundStyle(.tertiary)
+                TextField("Search…", text: $d.searchQuery)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
                 if !d.searchQuery.isEmpty {
@@ -171,20 +156,19 @@ struct Main: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
-            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
             .padding(.horizontal, 10)
             .padding(.bottom, 8)
 
-            Divider()
+            Divider().opacity(0.6)
 
             // Grouped Chat List
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(groupedChats, id: \.title) { section in
                         Text(section.title)
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .textCase(.uppercase)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.tertiary)
                             .padding(.horizontal, 12)
                             .padding(.top, 10)
                             .padding(.bottom, 3)
@@ -198,87 +182,50 @@ struct Main: View {
             }
             .disabled(d.running)
 
-            Divider()
+            Divider().opacity(0.6)
 
-            // Footer: Privacy Tier & Model Library Button
-            VStack(spacing: 8) {
-                HStack(spacing: 5) {
-                    let tier = d.activePrivacyTier
-                    let tierColor: Color = tier == .privateOnDevice ? .green : (tier == .cloudMayLog ? .orange : .blue)
-                    Image(systemName: tier.systemIcon)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(tierColor)
-                    if let cloud = d.activeCloudSelection {
-                        Text("\(tier.shortLabel) · \(cloud.provider.shortName)")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(tierColor)
-                            .lineLimit(1)
-                    } else if d.isUsingAppleOnDevice {
-                        Text(d.settings.allowWebSearch ? "Private · Sandbox + Web" : "Private · Apple Sandbox")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(.green)
-                            .lineLimit(1)
-                    } else if d.ollamaOnline {
-                        Text(d.settings.allowWebSearch ? "Private · Local + Web" : "Private · Air-Gapped")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(.green)
-                            .lineLimit(1)
-                    } else {
-                        Circle()
-                            .fill(Color.orange)
-                            .frame(width: 7, height: 7)
-                        Text("Ollama Disconnected")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 2)
-                    if !d.isUsingCloudModel && !d.isUsingAppleOnDevice, let loaded = d.runningModels.first {
-                        Text(loaded.name)
-                            .font(.system(size: 9.5, design: .monospaced))
-                            .foregroundStyle(.teal)
-                            .lineLimit(1)
-                    }
-                }
-                .help(d.activePrivacyTier.explanation)
+            // Quiet Footer: Privacy dot + Models button
+            HStack(spacing: 8) {
+                let tier = d.activePrivacyTier
+                let dotColor: Color = tier == .privateOnDevice ? .green : (tier == .cloudMayLog ? .orange : .blue)
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 7, height: 7)
+                Text(
+                    d.isUsingCloudModel
+                        ? (tier == .cloudMayLog ? "Free Cloud" : "Cloud · No Train")
+                        : (d.settings.allowWebSearch ? "Private + Web" : "Private")
+                )
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .help(tier.explanation)
+
+                Spacer(minLength: 2)
 
                 Button {
                     d.showModelManager = true
                     Task { await d.refreshModels() }
                 } label: {
-                    let privateCount = d.installedModels.count + (d.appleOnDeviceAvailability.isAvailable ? 1 : 0)
-                    HStack(spacing: 6) {
-                        Image(systemName: d.activePrivacyTier.systemIcon)
-                            .foregroundStyle(d.activePrivacyTier == .privateOnDevice ? Color.green : (d.activePrivacyTier == .cloudMayLog ? Color.orange : Color.blue))
-                        Text(
-                            d.configuredCloudModels.isEmpty
-                                ? "Models (\(privateCount))"
-                                : "Models (\(privateCount)+\(d.configuredCloudModels.count))"
-                        )
-                        .font(.system(size: 11.5, weight: .medium))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        Spacer(minLength: 4)
+                    HStack(spacing: 4) {
                         if !d.pullingModels.isEmpty {
                             ProgressView().controlSize(.mini)
-                        } else {
-                            Text("⌘M")
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .fixedSize()
                         }
+                        Text("Models")
+                            .font(.system(size: 11, weight: .medium))
                     }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 6)
-                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.primary.opacity(0.06), in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut("m")
+                .help("Manage Private On-Device & Free Online Models (⌘M)")
             }
-            .padding(10)
-            .background(Color.primary.opacity(0.025))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
         }
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.65))
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.55))
     }
 
     private struct ChatSection {
@@ -340,37 +287,19 @@ struct Main: View {
                         ProgressView().controlSize(.mini)
                     }
                 }
-                HStack(spacing: 6) {
-                    if let ws = chat.workspaceName {
-                        Label(ws, systemImage: "folder")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.teal)
-                            .lineLimit(1)
-                    }
-                    if let model = chat.modelOverride {
-                        Text(model)
-                            .font(.system(size: 9.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer()
-                    if !chat.messages.isEmpty {
-                        Text("\(chat.messages.count)")
-                            .font(.system(size: 9.5, design: .monospaced))
-                            .foregroundStyle(.tertiary)
-                    }
+                if let ws = chat.workspaceName {
+                    Label(ws, systemImage: "folder")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.teal)
+                        .lineLimit(1)
                 }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                isSelected ? Color.teal.opacity(0.15) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 7)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7)
-                    .stroke(isSelected ? Color.teal.opacity(0.35) : Color.clear, lineWidth: 1)
+                isSelected ? Color.primary.opacity(0.08) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 8)
             )
             .padding(.horizontal, 6)
         }
@@ -421,96 +350,61 @@ struct Main: View {
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    // MARK: - Responsive Center Top Bar (Zero Cut-Off Buttons at Any Width!)
+    // MARK: - Quiet Canvas Top Bar (3 Calm Items — Fits Every Window Width!)
+
+    private var hasDrawerContent: Bool {
+        !d.currentChatArtifacts.isEmpty || d.activeWorkspaceURL != nil || d.settings.showRightPane
+    }
 
     private var centerTopBar: some View {
-        VStack(spacing: 0) {
-            if isEverydayMode {
-                // Clean, calm Everyday Mode header — shrinks gracefully down to 240px!
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        sidebarToggleButton
-                        modelPickerMenu(maxTitleWidth: 200)
-                        Spacer(minLength: 4)
-                        experienceModePicker
-                        paramsPopoverButton
-                    }
-                    VStack(spacing: 6) {
-                        HStack(spacing: 6) {
-                            sidebarToggleButton
-                            modelPickerMenu(maxTitleWidth: 160)
-                            Spacer(minLength: 2)
-                            paramsPopoverButton
-                        }
-                        HStack {
-                            experienceModePicker
-                            Spacer(minLength: 0)
-                        }
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-            } else {
-                // Code Mode: 1 row (wide) -> 2 rows (medium) -> scrollable ultra-compact 2 rows (narrow!)
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        sidebarToggleButton
-                        workspacePickerMenu(maxTitleWidth: 115)
-                        codingModePicker
-                        Spacer(minLength: 6)
-                        modelPickerMenu(maxTitleWidth: 145)
-                        thinkToggleButton
-                        compareToggleButton
-                        paramsPopoverButton
-                        experienceModePicker
-                        rightPaneToggleButton
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-
-                    VStack(spacing: 6) {
-                        HStack(spacing: 8) {
-                            sidebarToggleButton
-                            modelPickerMenu(maxTitleWidth: 180)
-                            Spacer(minLength: 4)
-                            experienceModePicker
-                            rightPaneToggleButton
-                        }
-                        HStack(spacing: 6) {
-                            workspacePickerMenu(maxTitleWidth: 140)
-                            codingModePicker
-                            Spacer(minLength: 4)
-                            thinkToggleButton
-                            compareToggleButton
-                            paramsPopoverButton
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-
-                    VStack(spacing: 5) {
-                        HStack(spacing: 6) {
-                            sidebarToggleButton
-                            modelPickerMenu(maxTitleWidth: 120)
-                            Spacer(minLength: 2)
-                            rightPaneToggleButton
-                        }
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                experienceModePicker
-                                workspacePickerMenu(maxTitleWidth: 110)
-                                codingModePicker
-                                thinkToggleButton
-                                compareToggleButton
-                                paramsPopoverButton
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                }
+        HStack(spacing: 8) {
+            sidebarToggleButton
+            modelPickerMenu(maxTitleWidth: 185)
+            Spacer(minLength: 4)
+            if hasDrawerContent {
+                codeDrawerButton
             }
+            if !showLeftSidebar {
+                Button {
+                    d.start()
+                    composerFocused = true
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .disabled(d.running)
+                .help("New Chat (⌘N)")
+            }
+            paramsPopoverButton
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+    }
+
+    private var codeDrawerButton: some View {
+        let count = d.currentChatArtifacts.count
+        return Button {
+            withAnimation(.easeInOut(duration: 0.16)) { d.settings.showRightPane.toggle() }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "sidebar.right")
+                    .font(.caption)
+                Text(d.settings.showRightPane ? "Hide" : (count > 0 ? "Code (\(count))" : "Drawer"))
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4.5)
+            .background(
+                d.settings.showRightPane ? Color.teal.opacity(0.14) : Color.primary.opacity(0.055),
+                in: Capsule()
+            )
+            .foregroundStyle(d.settings.showRightPane ? Color.teal : Color.secondary)
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .keyboardShortcut("\\")
+        .help("Toggle Code & Output Drawer (⌘\\)")
     }
 
     private var sidebarToggleButton: some View {
@@ -684,29 +578,22 @@ struct Main: View {
                 Label("Connect Free Online Models (Gemini, OpenRouter, Groq…)", systemImage: "cloud")
             }
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: tier.systemIcon)
-                    .font(.caption)
-                    .foregroundStyle(tierColor)
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(tierColor)
+                    .frame(width: 7.5, height: 7.5)
                 Text(d.activeModelDisplayName)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 12.5, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: maxTitleWidth, alignment: .leading)
-                Text(tier.compactBadge)
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
-                    .background(tierColor.opacity(0.15), in: Capsule())
-                    .foregroundStyle(tierColor)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9))
                     .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(tierColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
-            .overlay(RoundedRectangle(cornerRadius: 7).stroke(tierColor.opacity(0.24), lineWidth: 1))
+            .background(Color.primary.opacity(0.055), in: Capsule())
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
@@ -781,8 +668,32 @@ struct Main: View {
 
     private var parametersPopoverView: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Coding & Model Parameters")
+            Text("LambDa Settings")
                 .font(.headline)
+
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Style").font(.caption).foregroundStyle(.secondary)
+                    Picker("Style", selection: $d.settings.experienceMode) {
+                        ForEach(ExperienceMode.allCases) { m in Text(m.rawValue).tag(m) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .onChange(of: d.settings.experienceMode) {
+                        if d.settings.experienceMode == .everyday { d.compareMode = false }
+                    }
+                }
+                if !isEverydayMode {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Coding Mode").font(.caption).foregroundStyle(.secondary)
+                        Picker("Mode", selection: $d.settings.codingMode) {
+                            ForEach(CodingMode.allCases) { m in Text(m.rawValue).tag(m) }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+                }
+            }
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("Assistant Persona").font(.caption).foregroundStyle(.secondary)
@@ -888,7 +799,7 @@ struct Main: View {
     private var chatTranscriptScrollView: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
+                LazyVStack(alignment: .leading, spacing: 22) {
                     if let chat = d.activeChat {
                         if chat.messages.isEmpty && !d.running {
                             emptyChatState
@@ -904,11 +815,11 @@ struct Main: View {
                         liveAssistantStreamView
                     }
 
-                    Color.clear.frame(height: 4).id("bottom")
+                    Color.clear.frame(height: 8).id("bottom")
                 }
-                .padding(.horizontal, 22)
-                .padding(.vertical, 18)
-                .frame(maxWidth: 860, alignment: .leading)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 20)
+                .frame(maxWidth: 740, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
             .onChange(of: d.draft.count / 80) {
@@ -941,19 +852,19 @@ struct Main: View {
 
             VStack(spacing: 6) {
                 Text("LambDa")
-                    .font(.system(size: 27, weight: .bold))
+                    .font(.system(size: 26, weight: .bold))
                 Text(
                     d.isUsingAppleOnDevice
-                        ? "Running 100% privately inside Apple's on-device hardware sandbox — nothing leaves this Mac."
+                        ? "Private on this Mac · Apple On-Device"
                         : (d.isUsingCloudModel
-                            ? "Connected to \(d.activeModelDisplayName) (\(d.activeCloudSelection?.provider.shortName ?? "Free Online") · \(d.activePrivacyTier.shortLabel))."
+                            ? "\(d.activeModelDisplayName) · \(d.activePrivacyTier.shortLabel)"
                             : (d.ollamaOnline && !d.installedModels.isEmpty
-                                ? "Running \(d.activeModelDisplayName) 100% privately & offline on this Mac."
-                                : "Private on-device AI (Apple Intelligence & Ollama) plus free online cloud models."))
+                                ? "Private on this Mac · \(d.activeModelDisplayName)"
+                                : "Private on-device AI & free online models"))
                 )
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
             }
 
             if d.ollamaCheckedOnce && !d.hasAnyReadyModel {
@@ -962,10 +873,10 @@ struct Main: View {
                         Image(systemName: "sparkles")
                             .foregroundStyle(.teal)
                             .font(.title3)
-                        Text("Choose How to Get Started (100% Free)")
+                        Text("Get Started (100% Free)")
                             .font(.headline)
                     }
-                    Text("Use free online frontier models immediately (Gemini, OpenRouter, Groq, GitHub Models, Cerebras) or run 100% offline with Ollama.")
+                    Text("Connect a free online model in 30 seconds or install local Ollama for 100% private offline AI.")
                         .font(.system(size: 12.5))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -975,7 +886,7 @@ struct Main: View {
                             d.modelManagerTab = .freeOnline
                             d.showModelManager = true
                         } label: {
-                            Label("Connect Free Online AI", systemImage: "cloud.fill")
+                            Label("Free Online AI", systemImage: "cloud.fill")
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(.blue)
@@ -984,7 +895,7 @@ struct Main: View {
                             Button {
                                 d.startLocalOllama()
                             } label: {
-                                Label(d.startingOllama ? "Starting…" : "Start Offline Ollama", systemImage: "play.fill")
+                                Label(d.startingOllama ? "Starting…" : "Start Ollama", systemImage: "play.fill")
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(.teal)
@@ -994,7 +905,7 @@ struct Main: View {
                                 d.modelManagerTab = .offline
                                 d.showModelManager = true
                             } label: {
-                                Label("Download Offline Model", systemImage: "arrow.down.circle")
+                                Label("Offline Models", systemImage: "arrow.down.circle")
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(.teal)
@@ -1002,7 +913,7 @@ struct Main: View {
                             Button {
                                 d.installAndStartOllama()
                             } label: {
-                                Label(d.installingOllama ? d.ollamaInstallStatus : "1-Click Install Ollama", systemImage: "arrow.down.circle")
+                                Label(d.installingOllama ? d.ollamaInstallStatus : "Install Ollama", systemImage: "arrow.down.circle")
                             }
                             .buttonStyle(.bordered)
                             .disabled(d.installingOllama)
@@ -1010,19 +921,9 @@ struct Main: View {
                     }
                 }
                 .padding(16)
-                .frame(maxWidth: 560)
+                .frame(maxWidth: 520)
                 .background(Color.teal.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.teal.opacity(0.32), lineWidth: 1))
-            }
-
-            // Responsive action buttons (wrap cleanly on narrow widths!)
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) {
-                    emptyStateButtons
-                }
-                VStack(spacing: 8) {
-                    emptyStateButtons
-                }
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.teal.opacity(0.28), lineWidth: 1))
             }
 
             let starters: [(String, String, String)] = isEverydayMode ? [
@@ -1160,63 +1061,27 @@ struct Main: View {
 
     private func assistantMessageView(_ msg: Message, isLastAssistant: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            // Header
-            HStack(spacing: 8) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 11, weight: .bold))
+            // Calm Open-Canvas Header
+            HStack(spacing: 6) {
+                Text("λ")
+                    .font(.system(size: 14, weight: .bold, design: .rounded))
                     .foregroundStyle(.teal)
-                    .frame(width: 22, height: 22)
-                    .background(Color.teal.opacity(0.14), in: Circle())
                 Text(msg.modelName ?? "LambDa")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-                if !isEverydayMode, let tps = msg.tokensPerSecond, let tok = msg.tokenCount {
-                    Text(String(format: "%.1f tok/s · %d tok", tps, tok))
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(.tertiary)
-                }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
                 Spacer()
-                Button {
-                    speaker.toggle(messageID: msg.id, text: msg.content)
-                } label: {
-                    Image(systemName: speaker.speakingMessageID == msg.id ? "speaker.slash.fill" : "speaker.wave.2")
-                        .font(.caption)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(speaker.speakingMessageID == msg.id ? .teal : .secondary)
-                .help(speaker.speakingMessageID == msg.id ? "Stop reading aloud" : "Read aloud")
                 let undoCount = d.undoableFileCount(for: msg)
                 if undoCount > 0 && !d.running && d.activeWorkspaceURL != nil {
                     Button {
                         confirmUndoTurnID = msg.id
                     } label: {
-                        Label("Undo Turn (\(undoCount))", systemImage: "arrow.uturn.backward")
+                        Label("Undo (\(undoCount))", systemImage: "arrow.uturn.backward")
                             .font(.system(size: 10.5, weight: .medium))
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
                     .help("Revert all \(undoCount) file(s) modified in this turn")
                 }
-                if isLastAssistant && !d.running {
-                    Button {
-                        d.regenerateLast()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.caption)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .help("Regenerate reply")
-                }
-                Button {
-                    copyMessage(msg)
-                } label: {
-                    Image(systemName: copiedMessageID == msg.id ? "checkmark" : "doc.on.doc")
-                        .font(.caption)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(copiedMessageID == msg.id ? .teal : .secondary)
-                .help("Copy message")
             }
 
             // Collapsible Thinking Trace
@@ -1254,14 +1119,46 @@ struct Main: View {
                 }
             }
 
-            // Rich Markdown Body
+            // Rich Markdown Body directly on the Quiet Canvas
             MarkdownView(text: msg.content) { lang, filename, code in
                 focusCodeInRightPane(messageID: msg.id, language: lang, filename: filename, code: code)
             }
+
+            // Quiet Bottom Action Strip
+            HStack(spacing: 14) {
+                Button {
+                    speaker.toggle(messageID: msg.id, text: msg.content)
+                } label: {
+                    Label(speaker.speakingMessageID == msg.id ? "Stop" : "Listen", systemImage: speaker.speakingMessageID == msg.id ? "speaker.slash.fill" : "speaker.wave.2")
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(speaker.speakingMessageID == msg.id ? Color.teal : Color.secondary)
+
+                Button {
+                    copyMessage(msg)
+                } label: {
+                    Label(copiedMessageID == msg.id ? "Copied" : "Copy", systemImage: copiedMessageID == msg.id ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(copiedMessageID == msg.id ? Color.teal : Color.secondary)
+
+                if isLastAssistant && !d.running {
+                    Button {
+                        d.regenerateLast()
+                    } label: {
+                        Label("Retry", systemImage: "arrow.clockwise")
+                            .font(.system(size: 11))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding(.top, 2)
         }
-        .padding(14)
-        .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.primary.opacity(0.065), lineWidth: 1))
+        .padding(.vertical, 4)
     }
 
     private var liveAssistantStreamView: some View {
@@ -1269,12 +1166,9 @@ struct Main: View {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
                 Text(d.status.isEmpty ? "Working locally…" : d.status)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text(d.activeModelDisplayName)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.teal)
             }
 
             if !d.liveThinking.isEmpty {
@@ -1296,9 +1190,7 @@ struct Main: View {
                 }
             }
         }
-        .padding(14)
-        .background(Color.teal.opacity(0.04), in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.teal.opacity(0.22), lineWidth: 1))
+        .padding(.vertical, 4)
     }
 
     private func inlineToolPill(_ tool: ToolActivity) -> some View {
@@ -1416,26 +1308,23 @@ struct Main: View {
         .padding(.bottom, 6)
     }
 
-    // MARK: - Composer Area
+    // MARK: - Quiet Canvas Composer (Single + Menu · Clean Pill)
+
+    private var hasComposerContextChips: Bool {
+        !d.attachments.isEmpty || d.activeWorkspaceURL != nil || d.reason || !d.settings.allowWebSearch
+    }
 
     private var composerArea: some View {
-        VStack(spacing: 6) {
-            if let cloudSel = d.activeCloudSelection {
-                let tier = cloudSel.provider.privacyTier
-                let isMayLog = tier == .cloudMayLog
-                let tintColor: Color = isMayLog ? .orange : .blue
+        VStack(spacing: 7) {
+            if let cloudSel = d.activeCloudSelection, cloudSel.provider.privacyTier == .cloudMayLog {
                 HStack(spacing: 7) {
-                    Image(systemName: tier.systemIcon)
+                    Image(systemName: "exclamationmark.icloud.fill")
                         .font(.caption)
-                        .foregroundStyle(tintColor)
-                    Text(
-                        isMayLog
-                            ? "Free Cloud (\(cloudSel.provider.shortName)) may log prompts — don't share private medical, financial, or personal info."
-                            : "Free Cloud (\(cloudSel.provider.shortName)) · API no-training policy, but prompts still go to cloud servers."
-                    )
-                    .font(.system(size: 11))
-                    .foregroundStyle(isMayLog ? Color.orange : Color.secondary)
-                    .lineLimit(2)
+                        .foregroundStyle(.orange)
+                    Text("Free cloud (\(cloudSel.provider.shortName)) may log prompts — avoid private info.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.orange)
+                        .lineLimit(2)
                     Spacer(minLength: 4)
                     if d.hasAnyPrivateModel && !d.running {
                         Button("Switch to Private") {
@@ -1448,20 +1337,8 @@ struct Main: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(tintColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(tintColor.opacity(0.25), lineWidth: 1))
-                .padding(.horizontal, 18)
-            }
-
-            if d.web {
-                HStack(spacing: 6) {
-                    Image(systemName: "globe").foregroundStyle(.teal)
-                    Text("Web mode (next message only) · Queries Bing/DuckDuckGo/Wikipedia or reads up to 3 public HTTPS links.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                }
-                .padding(.horizontal, 20)
+                .background(Color.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.orange.opacity(0.25), lineWidth: 1))
             }
 
             if !voice.statusMessage.isEmpty && !voice.isListening {
@@ -1472,7 +1349,7 @@ struct Main: View {
                     Button { voice.statusMessage = "" } label: { Image(systemName: "xmark").font(.caption2) }
                         .buttonStyle(.plain).foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, 4)
             }
 
             if !d.problem.isEmpty {
@@ -1491,18 +1368,75 @@ struct Main: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
-                .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
-                .padding(.horizontal, 18)
+                .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
             }
 
-            if !d.attachments.isEmpty {
+            // Active context chips (only visible when something is attached or toggled)
+            if hasComposerContextChips {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        if let wsName = d.activeChat?.workspaceName {
+                            HStack(spacing: 5) {
+                                Button {
+                                    filePickerSearch = ""
+                                    showFilePickerPopover.toggle()
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "folder.fill").font(.caption2).foregroundStyle(.teal)
+                                        Text(wsName).font(.system(size: 11, weight: .medium)).lineLimit(1)
+                                        if let br = d.workspaceBranch {
+                                            Text(br).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .popover(isPresented: $showFilePickerPopover, arrowEdge: .top) {
+                                    workspaceFilePickerPopover
+                                }
+                                Button {
+                                    d.setWorkspace(nil)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill").font(.caption2).foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.teal.opacity(0.10), in: Capsule())
+                        }
+
+                        if d.reason {
+                            HStack(spacing: 4) {
+                                Image(systemName: "brain").font(.caption2).foregroundStyle(.purple)
+                                Text("Thinking").font(.system(size: 11, weight: .medium)).foregroundStyle(.purple)
+                                Button { d.reason = false } label: {
+                                    Image(systemName: "xmark.circle.fill").font(.caption2).foregroundStyle(.purple.opacity(0.7))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.purple.opacity(0.10), in: Capsule())
+                        }
+
+                        if !d.settings.allowWebSearch {
+                            Button { d.settings.allowWebSearch = true } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "lock.shield").font(.caption2).foregroundStyle(.green)
+                                    Text("Air-Gapped Offline").font(.system(size: 11, weight: .medium)).foregroundStyle(.green)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color.green.opacity(0.10), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Click to re-enable Web Research for local models")
+                        }
+
                         ForEach(d.attachments) { att in
                             composerAttachmentChip(att)
                         }
                     }
-                    .padding(.horizontal, 20)
                 }
             }
 
@@ -1543,26 +1477,89 @@ struct Main: View {
                 .padding(.bottom, 5)
                 .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.teal.opacity(0.35), lineWidth: 1))
-                .padding(.horizontal, 18)
             }
 
-            // Main Composer Box
-            VStack(spacing: 8) {
+            // Quiet Single-Pill Composer: [ + ] [ Ask LambDa… ] [ Mic ] [ Send ]
+            HStack(alignment: .bottom, spacing: 8) {
+                Menu {
+                    Button { d.attach() } label: {
+                        Label("Attach File or Photo…", systemImage: "paperclip")
+                    }
+                    Button {
+                        if !d.pasteImageFromClipboard() {
+                            d.problem = "No image found on the clipboard."
+                        }
+                    } label: {
+                        Label("Paste Image from Clipboard", systemImage: "photo.on.rectangle")
+                    }
+                    Button { d.selectWorkspaceFolder() } label: {
+                        Label(d.activeWorkspaceURL == nil ? "Open Project Folder…" : "Change Project Folder…", systemImage: "folder.badge.plus")
+                    }
+                    if d.activeWorkspaceURL != nil {
+                        Button {
+                            filePickerSearch = ""
+                            showFilePickerPopover = true
+                        } label: {
+                            Label("Attach Workspace @File…", systemImage: "at")
+                        }
+                    }
+                    Divider()
+                    Button {
+                        d.settings.allowWebSearch.toggle()
+                    } label: {
+                        Label(
+                            d.settings.allowWebSearch ? "Web Research: On" : "Web Research: Off (Air-Gapped)",
+                            systemImage: d.settings.allowWebSearch ? "checkmark.circle.fill" : "globe"
+                        )
+                    }
+                    if d.activeModelSupportsThinking {
+                        Button {
+                            d.reason.toggle()
+                        } label: {
+                            Label(
+                                d.reason ? "Deep Thinking: On" : "Deep Thinking: Off",
+                                systemImage: d.reason ? "checkmark.circle.fill" : "brain"
+                            )
+                        }
+                    }
+                    Button {
+                        d.compareMode.toggle()
+                        if d.compareMode { d.ensureValidCompareModelB() }
+                    } label: {
+                        Label(d.compareMode ? "Exit Compare Mode" : "Compare Two Models…", systemImage: "rectangle.split.2x1")
+                    }
+                    Divider()
+                    Button {
+                        d.showModelManager = true
+                        Task { await d.refreshModels() }
+                    } label: {
+                        Label("Models & Private AI… (⌘M)", systemImage: "lock.shield")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .background(Color.primary.opacity(0.07), in: Circle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .disabled(d.running || d.compareRunning)
+                .help("Attach files, open project folder, Web Research, Deep Thinking & more")
+
                 TextField(
                     d.compareMode
-                        ? "Send one prompt to compare Model A vs Model B side by side…"
-                        : (isEverydayMode
-                            ? "Ask LambDa anything… (tap mic to talk or attach a photo)"
-                            : (d.activeWorkspaceURL != nil
-                                ? "Ask LambDa about \(d.activeWorkspaceURL!.lastPathComponent)… (type @file, /review, /commit, /compact)"
-                                : "Message LambDa… (drop files or folders anytime, /models, /compare)")),
+                        ? "Compare two models side by side…"
+                        : "Ask LambDa anything…",
                     text: $d.prompt,
                     axis: .vertical
                 )
                 .focused($composerFocused)
-                .lineLimit(1...9)
+                .lineLimit(1...8)
                 .textFieldStyle(.plain)
                 .font(.system(size: 14.5))
+                .padding(.vertical, 4)
                 .disabled(d.running || d.compareRunning)
                 .onKeyPress(.tab, phases: .down) { _ in
                     if let first = inlineAtSuggestions.first {
@@ -1583,145 +1580,58 @@ struct Main: View {
                     return .ignored
                 }
 
-                HStack(spacing: 8) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            // Attach Files/Images/Folder
-                            Button { d.attach() } label: {
-                                Image(systemName: "paperclip")
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.secondary)
-                            .disabled(d.running || d.web)
-                            .help("Attach code files, PDFs, images, or a folder")
+                Button {
+                    voice.toggle(currentText: d.prompt) { updated in
+                        d.prompt = updated
+                    }
+                } label: {
+                    Image(systemName: voice.isListening ? "mic.fill" : "mic")
+                        .font(.system(size: 14))
+                        .foregroundStyle(voice.isListening ? .red : .secondary)
+                        .frame(width: 26, height: 28)
+                }
+                .buttonStyle(.plain)
+                .disabled(d.running || d.compareRunning)
+                .help(voice.isListening ? "Stop voice dictation" : "Voice dictation (on-device)")
 
-                            // Quick Workspace @File Picker
-                            if !isEverydayMode && d.activeWorkspaceURL != nil {
-                                Button {
-                                    filePickerSearch = ""
-                                    showFilePickerPopover.toggle()
-                                } label: {
-                                    HStack(spacing: 3) {
-                                        Image(systemName: "at")
-                                        Text("File")
-                                            .font(.system(size: 11.5, weight: .medium))
-                                    }
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
-                                    .background(Color.primary.opacity(0.06), in: Capsule())
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(.secondary)
-                                .disabled(d.running || d.web)
-                                .help("Attach a file from your workspace")
-                                .popover(isPresented: $showFilePickerPopover, arrowEdge: .top) {
-                                    workspaceFilePickerPopover
-                                }
-                            }
-
-                            // Offline Push-to-Talk Voice Dictation
-                            Button {
-                                voice.toggle(currentText: d.prompt) { updated in
-                                    d.prompt = updated
-                                }
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: voice.isListening ? "mic.fill" : "mic")
-                                        .foregroundStyle(voice.isListening ? .red : .secondary)
-                                    if voice.isListening {
-                                        Text("Listening…")
-                                            .font(.system(size: 10.5, weight: .semibold))
-                                            .foregroundStyle(.red)
-                                    }
-                                }
-                                .padding(.horizontal, voice.isListening ? 7 : 2)
-                                .padding(.vertical, 3)
-                                .background(voice.isListening ? Color.red.opacity(0.14) : Color.clear, in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(d.running || d.compareRunning)
-                            .help(voice.isListening ? "Stop voice dictation" : "Offline push-to-talk voice coding")
-
-                            // Paste Screenshot from Clipboard
-                            Button {
-                                if !d.pasteImageFromClipboard() {
-                                    d.problem = "No image found on the clipboard."
-                                }
-                            } label: {
-                                Image(systemName: "photo.on.rectangle")
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.secondary)
-                            .disabled(d.running || d.web)
-                            .help("Paste screenshot/image from clipboard")
-
-                            // Persistent Web Research Toggle (lets local models search the web on demand!)
-                            Toggle(isOn: $d.settings.allowWebSearch) {
-                                Label(d.settings.allowWebSearch ? "Web On" : "Offline Only", systemImage: d.settings.allowWebSearch ? "globe" : "lock.shield")
-                                    .font(.system(size: 11.5, weight: .medium))
-                            }
-                            .toggleStyle(.button)
-                            .controlSize(.small)
-                            .tint(.teal)
-                            .disabled(d.running)
-                            .help(
-                                d.settings.allowWebSearch
-                                    ? "Web Research ON — local models can search public docs/Stack Overflow/Wikipedia or read pasted HTTPS links while keeping your files and chat private on this Mac. Click to go 100% air-gapped."
-                                    : "Strict Air-Gapped Offline — zero outbound web lookups. Click to let local models search the public internet to help solve problems."
+                if d.running || d.compareRunning {
+                    Button {
+                        if d.compareRunning { d.clearCompare() }
+                        else { d.cancelCurrentJob() }
+                    } label: {
+                        Image(systemName: "stop.circle.fill")
+                            .font(.system(size: 25))
+                            .foregroundStyle(.red)
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.cancelAction)
+                    .help("Stop generating")
+                } else {
+                    Button {
+                        submitComposer()
+                    } label: {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.system(size: 25))
+                            .foregroundStyle(
+                                d.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Color.secondary.opacity(0.38) : Color.teal
                             )
-                        }
                     }
-
-                    if d.running || d.compareRunning {
-                        Button {
-                            if d.compareRunning { d.clearCompare() }
-                            else { d.cancelCurrentJob() }
-                        } label: {
-                            Label("Stop", systemImage: "stop.fill")
-                                .font(.system(size: 12, weight: .semibold))
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.red)
-                        .controlSize(.small)
-                        .keyboardShortcut(.cancelAction)
-                    } else {
-                        Button {
-                            submitComposer()
-                        } label: {
-                            Image(systemName: "arrow.up.circle.fill")
-                                .font(.system(size: 24))
-                                .foregroundStyle(
-                                    d.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Color.secondary.opacity(0.45) : Color.teal
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(d.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .help(d.settings.sendOnReturn ? "Send (Return or ⌘Return)" : "Send (⌘Return)")
-                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(d.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .help(d.settings.sendOnReturn ? "Send (Return)" : "Send (⌘Return)")
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.primary.opacity(0.11), lineWidth: 1))
-            .padding(.horizontal, 18)
-
-            Text(
-                isEverydayMode
-                    ? "Press Return to send · Shift+Return for a new line · Web On lets local AI look up live answers"
-                    : (d.settings.sendOnReturn
-                        ? "Return to send · Shift+Return newline · @file · /web /review /commit /compact /compare · ⌥Space"
-                        : "⌘Return to send · @file · /web /review /commit /compact /compare · ⌥Space")
-            )
-            .font(.system(size: 10.5))
-            .foregroundStyle(.tertiary)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .padding(.horizontal, 18)
-            .padding(.bottom, 8)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+            .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.primary.opacity(0.10), lineWidth: 1))
         }
+        .padding(.horizontal, 18)
         .padding(.top, 6)
+        .padding(.bottom, 14)
+        .frame(maxWidth: 780)
+        .frame(maxWidth: .infinity)
     }
 
     private var workspaceFilePickerPopover: some View {
