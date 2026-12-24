@@ -133,34 +133,46 @@ struct Main: View {
         }
     }
 
-    // MARK: - Left Pane: Quiet Canvas Chats Sidebar
+    // MARK: - Left Pane: Codex Threads Sidebar
 
     private var leftSidebarPane: some View {
         VStack(spacing: 0) {
-            // Calm New Chat button
-            Button {
-                d.start()
-                composerFocused = true
-            } label: {
-                Label("New Chat", systemImage: "square.and.pencil")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .frame(maxWidth: .infinity)
+            // Unified 44pt Codex Header Row
+            HStack(spacing: 6) {
+                Button {
+                    d.start()
+                    composerFocused = true
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "square.and.pencil")
+                            .font(.system(size: 13, weight: .medium))
+                        Text("New thread")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Spacer()
+                        Text("⌘N")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 10)
                     .padding(.vertical, 6)
+                    .background(CodexTheme.subtleHover, in: RoundedRectangle(cornerRadius: 8))
+                    .foregroundStyle(.primary)
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut("n")
+                .disabled(d.running)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.teal)
-            .keyboardShortcut("n")
-            .disabled(d.running)
             .padding(.horizontal, 10)
-            .padding(.top, 10)
-            .padding(.bottom, 8)
+            .frame(height: CodexTheme.headerHeight)
 
-            // Subtle Search Chats
+            Divider().opacity(0.6)
+
+            // Quiet Search Box
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
-                    .font(.caption)
+                    .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
-                TextField("Search…", text: $d.searchQuery)
+                TextField("Search threads…", text: $d.searchQuery)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
                 if !d.searchQuery.isEmpty {
@@ -171,46 +183,44 @@ struct Main: View {
                 }
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
+            .padding(.vertical, 5.5)
+            .background(CodexTheme.subtleHover, in: RoundedRectangle(cornerRadius: 7))
             .padding(.horizontal, 10)
-            .padding(.bottom, 8)
+            .padding(.vertical, 8)
 
-            Divider().opacity(0.6)
-
-            // Grouped Chat List
+            // Grouped Threads List
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
+                LazyVStack(alignment: .leading, spacing: 1) {
                     ForEach(groupedChats, id: \.title) { section in
                         Text(section.title)
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(.tertiary)
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, 14)
                             .padding(.top, 10)
-                            .padding(.bottom, 3)
+                            .padding(.bottom, 4)
 
                         ForEach(section.chats) { chat in
                             sidebarChatRow(chat)
                         }
                     }
                 }
-                .padding(.vertical, 4)
+                .padding(.bottom, 8)
             }
             .disabled(d.running)
 
             Divider().opacity(0.6)
 
-            // Quiet Footer: Privacy dot + Models button
-            HStack(spacing: 8) {
+            // Quiet Codex Footer: Privacy indicator + Models + Settings
+            HStack(spacing: 6) {
                 let tier = d.activePrivacyTier
                 let dotColor: Color = tier == .privateOnDevice ? .green : (tier == .cloudMayLog ? .orange : .blue)
                 Circle()
                     .fill(dotColor)
-                    .frame(width: 7, height: 7)
+                    .frame(width: 6.5, height: 6.5)
                 Text(
                     d.isUsingCloudModel
-                        ? (tier == .cloudMayLog ? "Free Cloud" : "Cloud · No Train")
-                        : (d.settings.allowWebSearch ? "Private + Web" : "Private")
+                        ? (tier == .cloudMayLog ? "Free Cloud" : "Cloud · Safe")
+                        : "Local"
                 )
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
@@ -234,18 +244,20 @@ struct Main: View {
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(Color.primary.opacity(0.06), in: Capsule())
+                    .background(CodexTheme.subtleHover, in: RoundedRectangle(cornerRadius: 6))
+                    .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
                 .fixedSize()
                 .keyboardShortcut("m")
-                .help("Manage Private On-Device & Free Online Models (⌘M)")
+                .help("Manage Local & Free Online Models (⌘M)")
+
+                paramsPopoverButton
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 9)
         }
-        .background(Color(nsColor: .windowBackgroundColor))
-        .overlay(Color.primary.opacity(0.028).allowsHitTesting(false))
+        .background(CodexTheme.sidebarBg)
     }
 
     private struct ChatSection {
@@ -286,42 +298,58 @@ struct Main: View {
         return sections
     }
 
+    private func relativeTime(_ date: Date) -> String {
+        let secs = max(0, Int(Date().timeIntervalSince(date)))
+        if secs < 60 { return "now" }
+        if secs < 3600 { return "\(secs / 60)m" }
+        if secs < 86400 { return "\(secs / 3600)h" }
+        return "\(secs / 86400)d"
+    }
+
     private func sidebarChatRow(_ chat: Chat) -> some View {
         let isSelected = d.current == chat.id
         return Button {
             d.current = chat.id
         } label: {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 5) {
+            VStack(alignment: .leading, spacing: 2.5) {
+                HStack(spacing: 6) {
                     if chat.isPinned {
                         Image(systemName: "pin.fill")
                             .font(.system(size: 9))
-                            .foregroundStyle(.teal)
+                            .foregroundStyle(.secondary)
                     }
                     Text(chat.title)
-                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                        .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
                         .lineLimit(1)
-                        .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.88))
+                        .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.82))
                     Spacer(minLength: 4)
                     if isSelected && d.running {
                         ProgressView().controlSize(.mini)
+                    } else {
+                        Text(relativeTime(chat.updatedAt))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.tertiary)
                     }
                 }
                 if let ws = chat.workspaceName {
-                    Label(ws, systemImage: "folder")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.teal)
-                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        Image(systemName: "folder")
+                            .font(.system(size: 9))
+                        Text(ws)
+                            .font(.system(size: 10.5))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.secondary)
                 }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                isSelected ? Color.primary.opacity(0.08) : Color.clear,
+                isSelected ? CodexTheme.elevatedBg : Color.clear,
                 in: RoundedRectangle(cornerRadius: 8)
             )
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 8)
         }
         .buttonStyle(.plain)
         .contextMenu {
@@ -350,12 +378,12 @@ struct Main: View {
         }
     }
 
-    // MARK: - Center Pane: Current Chat & Composer
+    // MARK: - Center Pane: Codex Active Thread & Composer
 
     private var centerChatPane: some View {
         VStack(spacing: 0) {
             centerTopBar
-            Divider()
+            Divider().opacity(0.6)
             if d.compareMode {
                 CompareArenaView(desk: d)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -370,41 +398,140 @@ struct Main: View {
             }
             composerArea
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(CodexTheme.canvasBg)
     }
 
-    // MARK: - Quiet Canvas Top Bar (Fits Every Window Width!)
+    // MARK: - Unified 44pt Codex Thread Header
+
+    private var totalDiffStats: (added: Int, removed: Int) {
+        d.gitChanges.reduce((0, 0)) { ($0.0 + $1.added, $0.1 + $1.removed) }
+    }
 
     private var centerTopBar: some View {
         HStack(spacing: 8) {
             sidebarToggleButton
-            modelPickerMenu(maxTitleWidth: 185)
-            Spacer(minLength: 4)
-            codeDrawerButton
+
             if !showLeftSidebar {
                 Button {
                     d.start()
                     composerFocused = true
                 } label: {
                     Image(systemName: "square.and.pencil")
+                        .font(.system(size: 13))
                         .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
                 }
                 .buttonStyle(.plain)
                 .disabled(d.running)
-                .help("New Chat (⌘N)")
+                .help("New thread (⌘N)")
             }
-            paramsPopoverButton
+
+            // Thread Title (Codex signature)
+            let threadTitle = (d.activeChat?.messages.isEmpty == false) ? (d.activeChat?.title ?? "New thread") : "New thread"
+            Text(threadTitle)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            if let wsName = d.activeChat?.workspaceName, !isCompactWidth {
+                Button {
+                    filePickerSearch = ""
+                    showFilePickerPopover.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "folder")
+                            .font(.system(size: 10.5))
+                        Text(wsName)
+                            .font(.system(size: 11, weight: .medium))
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(CodexTheme.subtleHover, in: RoundedRectangle(cornerRadius: 6))
+                    .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Browse attached project folder")
+            }
+
+            Spacer(minLength: 6)
+
+            // Signature Codex +N -M Diff Pill when workspace has changes
+            let diffStats = totalDiffStats
+            if !d.gitChanges.isEmpty && !isCompactWidth {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        compactAutoHiddenWorkbench = false
+                        d.inspectorTab = .changes
+                        d.settings.showRightPane = true
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("+\(diffStats.added)").foregroundStyle(.green)
+                        Text("-\(diffStats.removed)").foregroundStyle(.red)
+                    }
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(CodexTheme.subtleHover, in: RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .help("Inspect \(d.gitChanges.count) modified file(s)")
+            }
+
+            // Direct Browser quick toggle
+            let browserNeedsAttention = browser.waitingForUserMessage != nil || browser.pendingAction != nil
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    if showWorkbenchPane && d.inspectorTab == .browser {
+                        d.settings.showRightPane = false
+                    } else {
+                        compactAutoHiddenWorkbench = false
+                        d.inspectorTab = .browser
+                        d.settings.showRightPane = true
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "safari")
+                        .font(.system(size: 12))
+                    if !isCompactWidth {
+                        Text("Browser")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    if browserNeedsAttention {
+                        Circle().fill(Color.orange).frame(width: 6, height: 6)
+                    }
+                }
+                .padding(.horizontal, isCompactWidth ? 6 : 8)
+                .padding(.vertical, 4.5)
+                .background(
+                    browserNeedsAttention
+                        ? Color.orange.opacity(0.16)
+                        : ((showWorkbenchPane && d.inspectorTab == .browser) ? CodexTheme.elevatedBg : CodexTheme.subtleHover),
+                    in: RoundedRectangle(cornerRadius: 7)
+                )
+                .foregroundStyle(browserNeedsAttention ? Color.orange : ((showWorkbenchPane && d.inspectorTab == .browser) ? Color.primary : Color.secondary))
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .help("Open Live Browser Pane")
+
+            // Right Inspector Toggle (⌘\)
+            codeDrawerButton
+
+            if !showLeftSidebar {
+                paramsPopoverButton
+            }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .frame(height: CodexTheme.headerHeight)
     }
 
     private var codeDrawerButton: some View {
-        let needsAttention = browser.waitingForUserMessage != nil || browser.pendingAction != nil
-        let labelText: String = isCompactWidth
-            ? (showWorkbenchPane ? "Hide" : "Browser")
-            : (showWorkbenchPane ? "Hide Pane" : "Browser & Output")
-        return Button {
+        Button {
             withAnimation(.easeInOut(duration: 0.16)) {
                 if showWorkbenchPane {
                     d.settings.showRightPane = false
@@ -414,29 +541,16 @@ struct Main: View {
                 }
             }
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: d.settings.workbenchOnLeft ? "safari" : "sidebar.right")
-                    .font(.caption)
-                Text(labelText)
-                    .font(.system(size: 11.5, weight: .medium))
-                if needsAttention {
-                    Circle().fill(Color.orange).frame(width: 6, height: 6)
-                }
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4.5)
-            .background(
-                needsAttention
-                    ? Color.orange.opacity(0.16)
-                    : (showWorkbenchPane ? Color.teal.opacity(0.14) : Color.primary.opacity(0.055)),
-                in: Capsule()
-            )
-            .foregroundStyle(needsAttention ? Color.orange : (showWorkbenchPane ? Color.teal : Color.secondary))
+            Image(systemName: "sidebar.right")
+                .font(.system(size: 13))
+                .foregroundStyle(showWorkbenchPane ? Color.primary : Color.secondary)
+                .frame(width: 26, height: 26)
+                .background(showWorkbenchPane ? CodexTheme.elevatedBg : Color.clear, in: RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain)
         .fixedSize()
         .keyboardShortcut("\\")
-        .help("Toggle Browser & Research Output Pane (⌘\\)")
+        .help("Toggle Right Output & Browser Pane (⌘\\)")
     }
 
     private var sidebarToggleButton: some View {
@@ -444,11 +558,14 @@ struct Main: View {
             withAnimation(.easeInOut(duration: 0.16)) { showLeftSidebar.toggle() }
         } label: {
             Image(systemName: "sidebar.left")
-                .foregroundStyle(showLeftSidebar ? .teal : .secondary)
+                .font(.system(size: 13))
+                .foregroundStyle(showLeftSidebar ? Color.primary : Color.secondary)
+                .frame(width: 26, height: 26)
+                .background(showLeftSidebar ? CodexTheme.elevatedBg : Color.clear, in: RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain)
         .keyboardShortcut("s", modifiers: [.command, .shift])
-        .help("Toggle Chats Sidebar (⌘⇧S)")
+        .help("Toggle Threads Sidebar (⌘⇧S)")
     }
 
     private func adaptLayout(for width: CGFloat) {
@@ -540,17 +657,18 @@ struct Main: View {
                 }
             } label: {
                 Text(d.activeModelDisplayName)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .frame(maxWidth: isCompactWidth ? 120 : maxTitleWidth, alignment: .leading)
+                    .frame(maxWidth: isCompactWidth ? 105 : maxTitleWidth, alignment: .leading)
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(Color.primary.opacity(0.065), in: Capsule())
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(CodexTheme.subtleHover, in: RoundedRectangle(cornerRadius: 7))
         .fixedSize()
         .disabled(d.running)
         .help("\(tier.shortLabel) — \(tier.explanation)")
@@ -560,13 +678,15 @@ struct Main: View {
         Button {
             showParamsPopover.toggle()
         } label: {
-            Image(systemName: "slider.horizontal.3")
+            Image(systemName: "gearshape")
+                .font(.system(size: 12.5))
                 .foregroundStyle(.secondary)
+                .frame(width: 24, height: 24)
         }
         .buttonStyle(.plain)
         .fixedSize()
         .help("Settings & Updates")
-        .popover(isPresented: $showParamsPopover, arrowEdge: .bottom) {
+        .popover(isPresented: $showParamsPopover, arrowEdge: .top) {
             parametersPopoverView
         }
     }
@@ -744,54 +864,49 @@ struct Main: View {
 
     private var emptyChatState: some View {
         VStack(spacing: 18) {
-            if let icon = NSApp.applicationIconImage {
-                Image(nsImage: icon)
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: 82, height: 82)
-            } else {
-                Image(systemName: "chevron.left.forwardslash.chevron.right")
-                    .font(.system(size: 42))
-                    .foregroundStyle(.teal)
+            // Crisp minimal Codex-style emblem
+            ZStack {
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(CodexTheme.cardBg)
+                    .frame(width: 48, height: 48)
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(CodexTheme.border, lineWidth: 1))
+                Text("λ")
+                    .font(.system(size: 24, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.primary)
             }
 
-            VStack(spacing: 6) {
-                Text("LambDa")
-                    .font(.system(size: 26, weight: .bold))
+            VStack(spacing: 5) {
+                Text(isEverydayMode ? "How can I help?" : "Let’s build")
+                    .font(.system(size: 24, weight: .semibold))
                 Text(
                     d.isUsingAppleOnDevice
-                        ? "Private on this Mac · Apple On-Device"
+                        ? "Apple On-Device · Private on this Mac"
                         : (d.isUsingCloudModel
                             ? "\(d.activeModelDisplayName) · \(d.activePrivacyTier.shortLabel)"
                             : (d.ollamaOnline && !d.installedModels.isEmpty
-                                ? "Private on this Mac · \(d.activeModelDisplayName)"
-                                : "Private on-device AI & free online models"))
+                                ? "\(d.activeModelDisplayName) · Local & private"
+                                : "Local on-device AI & free online models"))
                 )
-                .font(.system(size: 13))
+                .font(.system(size: 12.5))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             }
 
             if d.ollamaCheckedOnce && !d.hasAnyReadyModel {
                 VStack(spacing: 12) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "sparkles")
-                            .foregroundStyle(.teal)
-                            .font(.title3)
-                        Text("Get Started (100% Free)")
-                            .font(.headline)
-                    }
+                    Text("Get Started (100% Free)")
+                        .font(.system(size: 13.5, weight: .semibold))
                     Text("Connect a free online model in 30 seconds or install local Ollama for 100% private offline AI.")
-                        .font(.system(size: 12.5))
+                        .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
 
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         Button {
                             d.modelManagerTab = .freeOnline
                             d.showModelManager = true
                         } label: {
-                            Label("Free Online AI", systemImage: "cloud.fill")
+                            Label("Free Online AI", systemImage: "cloud")
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(.blue)
@@ -802,8 +917,7 @@ struct Main: View {
                             } label: {
                                 Label(d.startingOllama ? "Starting…" : "Start Ollama", systemImage: "play.fill")
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.teal)
+                            .buttonStyle(.bordered)
                             .disabled(d.startingOllama)
                         } else if d.ollamaOnline {
                             Button {
@@ -812,8 +926,7 @@ struct Main: View {
                             } label: {
                                 Label("Offline Models", systemImage: "arrow.down.circle")
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.teal)
+                            .buttonStyle(.bordered)
                         } else {
                             Button {
                                 d.installAndStartOllama()
@@ -826,29 +939,26 @@ struct Main: View {
                     }
                 }
                 .padding(16)
-                .frame(maxWidth: 520)
-                .background(Color.teal.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.teal.opacity(0.28), lineWidth: 1))
+                .frame(maxWidth: 480)
+                .background(CodexTheme.cardBg, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(CodexTheme.border, lineWidth: 1))
             }
 
             let starters: [(String, String, String)] = isEverydayMode ? [
-                ("Write a message or email", "envelope", "Help me write a warm, clear message about "),
-                ("Recipe from my kitchen", "fork.knife", "Give me an easy dinner recipe using these ingredients: "),
-                ("Explain something simply", "lightbulb", "Explain this in simple everyday language: "),
-                ("Plan a trip or weekend", "map", "Help me plan a fun, relaxed itinerary for ")
+                ("Write a message", "envelope", "Help me write a warm, clear message about "),
+                ("Browse & complete a web task", "safari", "Open this link in the browser and help me "),
+                ("Explain something simply", "lightbulb", "Explain this in simple everyday language: ")
             ] : (d.activeWorkspaceURL != nil ? [
                 ("Explore codebase", "map", "List the files in this project and explain its architecture clearly."),
                 ("Review git diff", "arrow.triangle.branch", "Inspect the current git changes and flag any bugs or edge cases."),
-                ("Write unit tests", "checkmark.shield", "Inspect the core logic in this workspace and write clean unit tests for it."),
-                ("Find & fix bugs", "ant", "Search this codebase for potential bugs, error handling gaps, or race conditions.")
+                ("Write unit tests", "checkmark.shield", "Inspect the core logic in this workspace and write clean unit tests for it.")
             ] : [
                 ("Build a feature", "hammer", "Write a clean, well-structured Swift utility with unit tests for "),
-                ("Debug code", "ant", "Help me find and fix a bug in this code:\n\n"),
-                ("Build a live HTML UI", "sparkles.rectangle.stack", "Create a clean standalone HTML/CSS/JS interactive dashboard widget for "),
-                ("Refactor & explain", "wand.and.stars", "Refactor this code for clarity and performance:\n\n")
+                ("Automate a browser task", "safari", "Open this website in the browser pane and help me "),
+                ("Debug code", "ant", "Help me find and fix a bug in this code:\n\n")
             ])
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 10)], spacing: 10) {
+            VStack(spacing: 7) {
                 ForEach(starters, id: \.0) { title, icon, template in
                     Button {
                         d.prompt = template
@@ -856,25 +966,30 @@ struct Main: View {
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: icon)
-                                .foregroundStyle(.teal)
-                                .frame(width: 22)
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 18)
                             Text(title)
                                 .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(.primary)
                             Spacer()
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.tertiary)
                         }
-                        .padding(11)
-                        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.08), lineWidth: 1))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(CodexTheme.cardBg, in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(CodexTheme.border, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .frame(maxWidth: 540)
+            .frame(maxWidth: 420)
             .padding(.top, 4)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 42)
+        .padding(.top, 64)
     }
 
     @ViewBuilder
@@ -937,8 +1052,8 @@ struct Main: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .background(Color.teal.opacity(0.13), in: RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.teal.opacity(0.24), lineWidth: 1))
+                .background(CodexTheme.cardBg, in: RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(CodexTheme.border, lineWidth: 1))
                 .frame(maxWidth: 660, alignment: .trailing)
 
                 HStack(spacing: 10) {
@@ -959,7 +1074,7 @@ struct Main: View {
                             .font(.caption2)
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(copiedMessageID == msg.id ? .teal : .secondary)
+                    .foregroundStyle(copiedMessageID == msg.id ? Color.primary : Color.secondary)
                 }
                 .padding(.trailing, 4)
             }
@@ -969,13 +1084,13 @@ struct Main: View {
 
     private func assistantMessageView(_ msg: Message, isLastAssistant: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            // Calm Open-Canvas Header
+            // Calm Codex Header
             HStack(spacing: 6) {
                 Text("λ")
-                    .font(.system(size: 14, weight: .bold, design: .rounded))
-                    .foregroundStyle(.teal)
+                    .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(.primary)
                 Text(msg.modelName ?? "LambDa")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
                 Spacer()
                 let undoCount = d.undoableFileCount(for: msg)
@@ -1015,13 +1130,14 @@ struct Main: View {
                                 d.openURLInBrowser(ref.url)
                             } label: {
                                 HStack(spacing: 4) {
-                                    Text("[\(i + 1)]").fontWeight(.semibold).foregroundStyle(.teal)
+                                    Text("[\(i + 1)]").fontWeight(.semibold).foregroundStyle(.secondary)
                                     Text(ref.url.host() ?? ref.title).lineLimit(1)
                                 }
                                 .font(.system(size: 11))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
-                                .background(Color.primary.opacity(0.05), in: Capsule())
+                                .background(CodexTheme.cardBg, in: Capsule())
+                                .overlay(Capsule().stroke(CodexTheme.border, lineWidth: 1))
                             }
                             .buttonStyle(.plain)
                             .help("Open \(ref.title) in LambDa Browser\n\(ref.url.absoluteString)")
@@ -1048,7 +1164,7 @@ struct Main: View {
                         .font(.system(size: 11))
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(speaker.speakingMessageID == msg.id ? Color.teal : Color.secondary)
+                .foregroundStyle(speaker.speakingMessageID == msg.id ? Color.primary : Color.secondary)
 
                 Button {
                     copyMessage(msg)
@@ -1057,7 +1173,7 @@ struct Main: View {
                         .font(.system(size: 11))
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(copiedMessageID == msg.id ? Color.teal : Color.secondary)
+                .foregroundStyle(copiedMessageID == msg.id ? Color.primary : Color.secondary)
 
                 if isLastAssistant && !d.running {
                     Button {
@@ -1131,8 +1247,8 @@ struct Main: View {
                     } else if tool.status == .pendingApproval {
                         Image(systemName: "person.badge.key.fill").foregroundStyle(.orange).font(.caption)
                     } else {
-                        Image(systemName: tool.status == .completed ? "safari.fill" : "exclamationmark.circle")
-                            .foregroundStyle(tool.status == .completed ? .teal : .orange)
+                        Image(systemName: tool.status == .completed ? "safari" : "exclamationmark.circle")
+                            .foregroundStyle(tool.status == .completed ? Color.secondary : Color.orange)
                             .font(.caption)
                     }
                 } else if tool.name == "web_search" || tool.name == "fetch_url" {
@@ -1140,7 +1256,7 @@ struct Main: View {
                         ProgressView().controlSize(.mini)
                     } else {
                         Image(systemName: tool.status == .completed ? "globe" : "exclamationmark.circle")
-                            .foregroundStyle(tool.status == .completed ? .teal : .orange)
+                            .foregroundStyle(tool.status == .completed ? Color.secondary : Color.orange)
                             .font(.caption)
                     }
                 } else {
@@ -1159,6 +1275,7 @@ struct Main: View {
                 }
                 Text(tool.summary)
                     .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer()
                 if tool.addedLines > 0 || tool.removedLines > 0 {
@@ -1168,13 +1285,14 @@ struct Main: View {
                     }
                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                 }
-                Image(systemName: "arrow.right.circle")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.tertiary)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
+            .background(CodexTheme.cardBg, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(CodexTheme.border, lineWidth: 1))
         }
         .buttonStyle(.plain)
     }
@@ -1243,7 +1361,7 @@ struct Main: View {
     private var browserAttentionChatBanner: some View {
         if let waitMsg = browser.waitingForUserMessage {
             HStack(spacing: 10) {
-                Image(systemName: "person.badge.key.fill").foregroundStyle(.teal)
+                Image(systemName: "person.badge.key.fill").foregroundStyle(.blue)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Action needed in Browser pane")
                         .font(.system(size: 12, weight: .semibold))
@@ -1265,13 +1383,13 @@ struct Main: View {
                     browser.resolveUserWait(.proceed)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.teal)
+                .tint(.blue)
                 .controlSize(.small)
             }
             .padding(10)
-            .background(Color.teal.opacity(0.10), in: RoundedRectangle(cornerRadius: 11))
-            .overlay(RoundedRectangle(cornerRadius: 11).stroke(Color.teal.opacity(0.35), lineWidth: 1))
-            .padding(.horizontal, 18)
+            .background(Color.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 11))
+            .overlay(RoundedRectangle(cornerRadius: 11).stroke(Color.blue.opacity(0.32), lineWidth: 1))
+            .padding(.horizontal, 20)
             .padding(.bottom, 6)
         } else if let act = browser.pendingAction {
             HStack(spacing: 10) {
@@ -1289,7 +1407,7 @@ struct Main: View {
                     browser.resolvePendingAction(approved: true)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.teal)
+                .tint(.blue)
                 .controlSize(.small)
                 Button("Reject", role: .destructive) {
                     browser.resolvePendingAction(approved: false)
@@ -1300,7 +1418,7 @@ struct Main: View {
             .padding(10)
             .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 11))
             .overlay(RoundedRectangle(cornerRadius: 11).stroke(Color.orange.opacity(0.4), lineWidth: 1))
-            .padding(.horizontal, 18)
+            .padding(.horizontal, 20)
             .padding(.bottom, 6)
         }
     }
@@ -1477,77 +1595,8 @@ struct Main: View {
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.teal.opacity(0.35), lineWidth: 1))
             }
 
-            // Quiet Single-Pill Composer: [ + ] [ Ask LambDa… ] [ Mic ] [ Send ]
-            HStack(alignment: .bottom, spacing: 8) {
-                Menu {
-                    Button { d.attach() } label: {
-                        Label("Attach File or Photo…", systemImage: "paperclip")
-                    }
-                    Button {
-                        if !d.pasteImageFromClipboard() {
-                            d.problem = "No image found on the clipboard."
-                        }
-                    } label: {
-                        Label("Paste Image from Clipboard", systemImage: "photo.on.rectangle")
-                    }
-                    Button { d.selectWorkspaceFolder() } label: {
-                        Label(d.activeWorkspaceURL == nil ? "Open Project Folder…" : "Change Project Folder…", systemImage: "folder.badge.plus")
-                    }
-                    .keyboardShortcut("o")
-                    if d.activeWorkspaceURL != nil {
-                        Button {
-                            filePickerSearch = ""
-                            showFilePickerPopover = true
-                        } label: {
-                            Label("Attach Workspace @File…", systemImage: "at")
-                        }
-                    }
-                    Divider()
-                    Button {
-                        d.settings.allowWebSearch.toggle()
-                    } label: {
-                        Label(
-                            d.settings.allowWebSearch ? "Web Research: On" : "Web Research: Off (Air-Gapped)",
-                            systemImage: d.settings.allowWebSearch ? "checkmark.circle.fill" : "globe"
-                        )
-                    }
-                    if d.activeModelSupportsThinking {
-                        Button {
-                            d.reason.toggle()
-                        } label: {
-                            Label(
-                                d.reason ? "Deep Thinking: On" : "Deep Thinking: Off",
-                                systemImage: d.reason ? "checkmark.circle.fill" : "brain"
-                            )
-                        }
-                    }
-                    Button {
-                        d.compareMode.toggle()
-                        if d.compareMode { d.ensureValidCompareModelB() }
-                    } label: {
-                        Label(d.compareMode ? "Exit Compare Mode" : "Compare Two Models…", systemImage: "rectangle.split.2x1")
-                    }
-                    Divider()
-                    Button {
-                        d.showModelManager = true
-                        Task { await d.refreshModels() }
-                    } label: {
-                        Label("Models & Private AI… (⌘M)", systemImage: "lock.shield")
-                    }
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .frame(width: 28, height: 28)
-                .background(Color.primary.opacity(0.08), in: Circle())
-                .fixedSize()
-                .disabled(d.running || d.compareRunning)
-                .help("Attach files, open project folder, Web Research, Deep Thinking & more")
-
+            // Iconic Codex Two-Row Composer Card
+            VStack(spacing: 8) {
                 TextField(
                     d.compareMode
                         ? "Compare two models side by side…"
@@ -1558,8 +1607,9 @@ struct Main: View {
                 .focused($composerFocused)
                 .lineLimit(1...8)
                 .textFieldStyle(.plain)
-                .font(.system(size: 14.5))
-                .padding(.vertical, 4)
+                .font(.system(size: 14))
+                .padding(.horizontal, 4)
+                .padding(.top, 2)
                 .disabled(d.running || d.compareRunning)
                 .onKeyPress(.tab, phases: .down) { _ in
                     if let first = inlineAtSuggestions.first {
@@ -1580,57 +1630,167 @@ struct Main: View {
                     return .ignored
                 }
 
-                Button {
-                    voice.toggle(currentText: d.prompt) { updated in
-                        d.prompt = updated
+                // Codex Bottom Control Bar inside Composer Card
+                HStack(spacing: 6) {
+                    Menu {
+                        Button { d.attach() } label: {
+                            Label("Attach File or Photo…", systemImage: "paperclip")
+                        }
+                        Button {
+                            if !d.pasteImageFromClipboard() {
+                                d.problem = "No image found on the clipboard."
+                            }
+                        } label: {
+                            Label("Paste Image from Clipboard", systemImage: "photo.on.rectangle")
+                        }
+                        Button { d.selectWorkspaceFolder() } label: {
+                            Label(d.activeWorkspaceURL == nil ? "Open Project Folder…" : "Change Project Folder…", systemImage: "folder.badge.plus")
+                        }
+                        .keyboardShortcut("o")
+                        if d.activeWorkspaceURL != nil {
+                            Button {
+                                filePickerSearch = ""
+                                showFilePickerPopover = true
+                            } label: {
+                                Label("Attach Workspace @File…", systemImage: "at")
+                            }
+                        }
+                        Divider()
+                        Button {
+                            d.compareMode.toggle()
+                            if d.compareMode { d.ensureValidCompareModelB() }
+                        } label: {
+                            Label(d.compareMode ? "Exit Compare Mode" : "Compare Two Models…", systemImage: "rectangle.split.2x1")
+                        }
+                        Button {
+                            d.showModelManager = true
+                            Task { await d.refreshModels() }
+                        } label: {
+                            Label("Manage Models… (⌘M)", systemImage: "cpu")
+                        }
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 26, height: 26)
                     }
-                } label: {
-                    Image(systemName: voice.isListening ? "mic.fill" : "mic")
-                        .font(.system(size: 14))
-                        .foregroundStyle(voice.isListening ? .red : .secondary)
-                        .frame(width: 26, height: 28)
-                }
-                .buttonStyle(.plain)
-                .disabled(d.running || d.compareRunning)
-                .help(voice.isListening ? "Stop voice dictation" : "Voice dictation (on-device)")
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .frame(width: 26, height: 26)
+                    .background(CodexTheme.subtleHover, in: RoundedRectangle(cornerRadius: 7))
+                    .fixedSize()
+                    .disabled(d.running || d.compareRunning)
+                    .help("Attach files, open project folder & tools")
 
-                if d.running || d.compareRunning {
+                    // Model Picker anchored directly inside composer bottom bar (Codex style)
+                    modelPickerMenu(maxTitleWidth: 165)
+
+                    if !isCompactWidth {
+                        if d.activeModelSupportsThinking {
+                            Button {
+                                d.reason.toggle()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "brain")
+                                        .font(.system(size: 10.5))
+                                    Text("Think")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 4)
+                                .background(d.reason ? CodexTheme.elevatedBg : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                                .foregroundStyle(d.reason ? Color.primary : Color.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .fixedSize()
+                            .disabled(d.running)
+                            .help("Toggle extended chain-of-thought reasoning")
+                        }
+
+                        Button {
+                            d.settings.allowWebSearch.toggle()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: d.settings.allowWebSearch ? "globe" : "lock.shield")
+                                    .font(.system(size: 10.5))
+                                Text(d.settings.allowWebSearch ? "Web" : "Offline")
+                                    .font(.system(size: 11.5, weight: .medium))
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(d.settings.allowWebSearch ? Color.clear : CodexTheme.elevatedBg, in: RoundedRectangle(cornerRadius: 6))
+                            .foregroundStyle(d.settings.allowWebSearch ? Color.secondary : Color.green)
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize()
+                        .disabled(d.running)
+                        .help(d.settings.allowWebSearch ? "Live Browser & Web Research enabled (click for strict Air-Gapped Offline)" : "Strict Air-Gapped Offline mode (click to enable Live Browser & Web)")
+                    }
+
+                    Spacer(minLength: 4)
+
                     Button {
-                        if d.compareRunning { d.clearCompare() }
-                        else { d.cancelCurrentJob() }
+                        voice.toggle(currentText: d.prompt) { updated in
+                            d.prompt = updated
+                        }
                     } label: {
-                        Image(systemName: "stop.circle.fill")
-                            .font(.system(size: 25))
-                            .foregroundStyle(.red)
+                        Image(systemName: voice.isListening ? "mic.fill" : "mic")
+                            .font(.system(size: 13))
+                            .foregroundStyle(voice.isListening ? .red : .secondary)
+                            .frame(width: 26, height: 26)
                     }
                     .buttonStyle(.plain)
-                    .keyboardShortcut(.cancelAction)
-                    .help("Stop generating")
-                } else {
-                    Button {
-                        submitComposer()
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 25))
-                            .foregroundStyle(
-                                d.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Color.secondary.opacity(0.38) : Color.teal
-                            )
+                    .disabled(d.running || d.compareRunning)
+                    .help(voice.isListening ? "Stop voice dictation" : "Voice dictation")
+
+                    if d.running || d.compareRunning {
+                        Button {
+                            if d.compareRunning { d.clearCompare() }
+                            else { d.cancelCurrentJob() }
+                        } label: {
+                            ZStack {
+                                Circle()
+                                    .fill(CodexTheme.primaryActionBg)
+                                    .frame(width: 28, height: 28)
+                                RoundedRectangle(cornerRadius: 2.5)
+                                    .fill(CodexTheme.primaryActionFg)
+                                    .frame(width: 9, height: 9)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .keyboardShortcut(.cancelAction)
+                        .help("Stop generating")
+                    } else {
+                        let canSend = !d.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        Button {
+                            submitComposer()
+                        } label: {
+                            ZStack {
+                                Circle()
+                                    .fill(canSend ? CodexTheme.primaryActionBg : CodexTheme.elevatedBg)
+                                    .frame(width: 28, height: 28)
+                                Image(systemName: "arrow.up")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundStyle(canSend ? CodexTheme.primaryActionFg : Color.secondary.opacity(0.55))
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .disabled(!canSend)
+                        .help(d.settings.sendOnReturn ? "Send (Return)" : "Send (⌘Return)")
                     }
-                    .buttonStyle(.plain)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(d.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .help(d.settings.sendOnReturn ? "Send (Return)" : "Send (⌘Return)")
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
-            .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.primary.opacity(0.10), lineWidth: 1))
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            .padding(.bottom, 9)
+            .background(CodexTheme.cardBg, in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(CodexTheme.border, lineWidth: 1))
         }
-        .padding(.horizontal, isCompactWidth ? 10 : 18)
+        .padding(.horizontal, isCompactWidth ? 10 : 20)
         .padding(.top, 6)
         .padding(.bottom, 14)
-        .frame(maxWidth: 780)
+        .frame(maxWidth: 760)
         .frame(maxWidth: .infinity)
     }
 

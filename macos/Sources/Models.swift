@@ -1,5 +1,54 @@
 import Foundation
 import AppKit
+import SwiftUI
+
+// MARK: - Codex-Inspired Neutral Monochrome Design System
+
+enum CodexTheme {
+    private static func dynamic(dark: NSColor, light: NSColor) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+        })
+    }
+
+    static let sidebarBg = dynamic(
+        dark: NSColor(red: 0.095, green: 0.095, blue: 0.105, alpha: 1),
+        light: NSColor(red: 0.965, green: 0.965, blue: 0.972, alpha: 1)
+    )
+    static let canvasBg = dynamic(
+        dark: NSColor(red: 0.122, green: 0.122, blue: 0.133, alpha: 1),
+        light: NSColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1)
+    )
+    static let inspectorBg = dynamic(
+        dark: NSColor(red: 0.102, green: 0.102, blue: 0.112, alpha: 1),
+        light: NSColor(red: 0.976, green: 0.976, blue: 0.982, alpha: 1)
+    )
+    static let cardBg = dynamic(
+        dark: NSColor(red: 0.157, green: 0.157, blue: 0.172, alpha: 1),
+        light: NSColor(red: 0.955, green: 0.955, blue: 0.962, alpha: 1)
+    )
+    static let elevatedBg = dynamic(
+        dark: NSColor(red: 0.205, green: 0.205, blue: 0.224, alpha: 1),
+        light: NSColor(red: 0.915, green: 0.915, blue: 0.928, alpha: 1)
+    )
+    static let border = dynamic(
+        dark: NSColor.white.withAlphaComponent(0.095),
+        light: NSColor.black.withAlphaComponent(0.095)
+    )
+    static let subtleHover = dynamic(
+        dark: NSColor.white.withAlphaComponent(0.055),
+        light: NSColor.black.withAlphaComponent(0.045)
+    )
+    static let primaryActionBg = dynamic(
+        dark: NSColor.white,
+        light: NSColor(red: 0.09, green: 0.09, blue: 0.11, alpha: 1)
+    )
+    static let primaryActionFg = dynamic(
+        dark: NSColor(red: 0.08, green: 0.08, blue: 0.10, alpha: 1),
+        light: NSColor.white
+    )
+    static let headerHeight: CGFloat = 44
+}
 
 #if QA
 let dataFolder = FileManager.default.temporaryDirectory.appending(path: "LambDa-tests-" + UUID().uuidString)
@@ -288,9 +337,10 @@ struct AppSettings: Codable, Equatable, Sendable {
     var autoApproveReads: Bool = true
     var autoApproveEdits: Bool = false
     var showRightPane: Bool = true
-    var workbenchOnLeft: Bool = true
+    var workbenchOnLeft: Bool = false
     var didUpgradeWorkbenchV37: Bool = true
     var didUpgradeWorkbenchV371: Bool = true
+    var didUpgradeCodexLayoutV38: Bool = true
     var sendOnReturn: Bool = true
     var allowWebSearch: Bool = true
     var updateGitHubRepo: String = "TheLambeosaurus/LambDa"
@@ -298,7 +348,7 @@ struct AppSettings: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case ollamaBaseURL, selectedModel, experienceMode, codingMode, persona, contextLength, maxTokens
         case temperature, customInstructions, autoApproveReads, autoApproveEdits, showRightPane
-        case workbenchOnLeft, didUpgradeWorkbenchV37, didUpgradeWorkbenchV371
+        case workbenchOnLeft, didUpgradeWorkbenchV37, didUpgradeWorkbenchV371, didUpgradeCodexLayoutV38
         case sendOnReturn, allowWebSearch, updateGitHubRepo
     }
 
@@ -317,17 +367,18 @@ struct AppSettings: Codable, Equatable, Sendable {
         customInstructions = try c.decodeIfPresent(String.self, forKey: .customInstructions) ?? ""
         autoApproveReads = try c.decodeIfPresent(Bool.self, forKey: .autoApproveReads) ?? true
         autoApproveEdits = try c.decodeIfPresent(Bool.self, forKey: .autoApproveEdits) ?? false
-        let upgraded = try c.decodeIfPresent(Bool.self, forKey: .didUpgradeWorkbenchV371) ?? false
-        if upgraded {
+        let upgradedV38 = try c.decodeIfPresent(Bool.self, forKey: .didUpgradeCodexLayoutV38) ?? false
+        if upgradedV38 {
             showRightPane = try c.decodeIfPresent(Bool.self, forKey: .showRightPane) ?? true
-            workbenchOnLeft = try c.decodeIfPresent(Bool.self, forKey: .workbenchOnLeft) ?? true
+            workbenchOnLeft = try c.decodeIfPresent(Bool.self, forKey: .workbenchOnLeft) ?? false
         } else {
-            // One-time upgrade: restore Browser & Research Output workbench visible on left of Chat
+            // One-time v3.8 upgrade: canonical Codex 3-pane layout [Threads | Chat | Output & Browser]
             showRightPane = true
-            workbenchOnLeft = true
+            workbenchOnLeft = false
         }
         didUpgradeWorkbenchV37 = true
         didUpgradeWorkbenchV371 = true
+        didUpgradeCodexLayoutV38 = true
         sendOnReturn = try c.decodeIfPresent(Bool.self, forKey: .sendOnReturn) ?? true
         allowWebSearch = try c.decodeIfPresent(Bool.self, forKey: .allowWebSearch) ?? true
         let savedRepo = try c.decodeIfPresent(String.self, forKey: .updateGitHubRepo) ?? ""

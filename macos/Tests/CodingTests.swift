@@ -329,9 +329,9 @@ import AppKit
         print("Local model + web reply:", (webReply?.content ?? "").prefix(160))
         check(usedWebTool && hasWebSource && (webReply?.content.localizedCaseInsensitiveContains("Example Domain") ?? false), "Live local Ollama model (gemma4:12b) uses fetch_url & cites source")
 
-        // 14. LambDa 3.4 - 3.7 regression checks: Workbench pane defaults, ANSI cursor strip, cd -, nested untracked git diff, MCP stderr flood, cloud vision fallback
+        // 14. LambDa 3.4 - 3.8 regression checks: Codex 3-pane defaults, ANSI cursor strip, cd -, nested untracked git diff, MCP stderr flood, cloud vision fallback
         let defaultSet = AppSettings()
-        check(defaultSet.showRightPane == true && defaultSet.workbenchOnLeft == true, "Workbench Browser & Output pane defaults visible on left of Chat")
+        check(defaultSet.showRightPane == true && defaultSet.workbenchOnLeft == false, "Codex 3-pane layout defaults with Browser & Output pane on right of Chat")
 
         let cursorClean = String(ANSIRenderer.render("\u{001B}[2K\u{001B}[32mDONE\u{001B}[0m").characters)
         check(cursorClean == "DONE", "ANSIRenderer strips non-color cursor escape codes cleanly")
@@ -441,11 +441,11 @@ import AppKit
 
         let v36JSON = #"{"showRightPane":false,"allowWebSearch":true}"#.data(using: .utf8)!
         let upgradedSettings = try JSONDecoder().decode(AppSettings.self, from: v36JSON)
-        check(upgradedSettings.showRightPane == true && upgradedSettings.workbenchOnLeft == true && upgradedSettings.didUpgradeWorkbenchV37 == true, "v3.6 settings cleanly upgrade to show Browser & Output pane on left")
+        check(upgradedSettings.showRightPane == true && upgradedSettings.workbenchOnLeft == false && upgradedSettings.didUpgradeCodexLayoutV38 == true, "Pre-3.8 settings upgrade cleanly to Codex 3-pane layout [Threads | Chat | Output/Browser]")
 
-        let v37HiddenJSON = #"{"showRightPane":false,"workbenchOnLeft":false,"didUpgradeWorkbenchV371":true}"#.data(using: .utf8)!
-        let keptHidden = try JSONDecoder().decode(AppSettings.self, from: v37HiddenJSON)
-        check(keptHidden.showRightPane == false && keptHidden.workbenchOnLeft == false, "v3.7 respects user's explicit workbench hide & right-dock preference")
+        let v38HiddenJSON = #"{"showRightPane":false,"workbenchOnLeft":false,"didUpgradeCodexLayoutV38":true}"#.data(using: .utf8)!
+        let keptHidden = try JSONDecoder().decode(AppSettings.self, from: v38HiddenJSON)
+        check(keptHidden.showRightPane == false && keptHidden.workbenchOnLeft == false, "v3.8 respects user's explicit right-pane hide preference")
 
         check(AgentBrowserController.toolSchemas.count == 8, "All 8 live Agent Browser tool schemas are registered")
         check(

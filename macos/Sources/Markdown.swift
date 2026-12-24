@@ -462,7 +462,7 @@ enum MarkdownAttributedBuilder {
                         : NSFont.systemFont(ofSize: 14.5, weight: .bold)
                     result.append(NSAttributedString(string: bulletStr, attributes: [
                         .font: bulletFont,
-                        .foregroundColor: NSColor.systemTeal,
+                        .foregroundColor: NSColor.secondaryLabelColor,
                         .paragraphStyle: para
                     ]))
                     result.append(renderInline(item, fontSize: 14.5, baseWeight: .regular, color: .labelColor, paragraphStyle: para))
@@ -499,7 +499,7 @@ enum MarkdownAttributedBuilder {
                 if let url = match.url, url.scheme == "http" || url.scheme == "https" {
                     ns.addAttributes([
                         .link: url,
-                        .foregroundColor: NSColor.systemTeal,
+                        .foregroundColor: NSColor.linkColor,
                         .underlineStyle: NSUnderlineStyle.single.rawValue
                     ], range: match.range)
                 }
@@ -557,7 +557,7 @@ enum MarkdownAttributedBuilder {
 
             if let link = run.link {
                 attrs[.link] = link
-                attrs[.foregroundColor] = NSColor.systemTeal
+                attrs[.foregroundColor] = NSColor.linkColor
                 attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
             }
 
@@ -573,7 +573,7 @@ enum MarkdownAttributedBuilder {
                 if out.attribute(.link, at: match.range.location, effectiveRange: nil) == nil {
                     out.addAttributes([
                         .link: url,
-                        .foregroundColor: NSColor.systemTeal,
+                        .foregroundColor: NSColor.linkColor,
                         .underlineStyle: NSUnderlineStyle.single.rawValue
                     ], range: match.range)
                 }
@@ -635,7 +635,7 @@ struct SelectableRichTextView: NSViewRepresentable {
             height: CGFloat.greatestFiniteMagnitude
         )
         tv.linkTextAttributes = [
-            .foregroundColor: NSColor.systemTeal,
+            .foregroundColor: NSColor.linkColor,
             .underlineStyle: NSUnderlineStyle.single.rawValue,
             .cursor: NSCursor.pointingHand
         ]
@@ -833,7 +833,7 @@ struct CodeBlockCard: View {
             HStack(spacing: 8) {
                 Image(systemName: "chevron.left.forwardslash.chevron.right")
                     .font(.caption2)
-                    .foregroundStyle(.teal)
+                    .foregroundStyle(.secondary)
                 Text(filename ?? (language.isEmpty ? "code" : language))
                     .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                     .foregroundStyle(.secondary)
@@ -843,7 +843,7 @@ struct CodeBlockCard: View {
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
-                        .background(Color.primary.opacity(0.07), in: Capsule())
+                        .background(CodexTheme.subtleHover, in: Capsule())
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -851,12 +851,12 @@ struct CodeBlockCard: View {
                     Button {
                         onOpenInOutput(language, filename, code)
                     } label: {
-                        Label("Open Drawer", systemImage: "sidebar.right")
+                        Label("Inspect", systemImage: "sidebar.right")
                             .font(.system(size: 11, weight: .medium))
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(.teal)
-                    .help("Inspect or run in Workbench Output")
+                    .foregroundStyle(.secondary)
+                    .help("Open in Right Output Pane")
                 }
                 Button {
                     NSPasteboard.general.clearContents()
@@ -868,13 +868,13 @@ struct CodeBlockCard: View {
                         .font(.system(size: 11, weight: .medium))
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(copied ? .teal : .secondary)
+                .foregroundStyle(copied ? Color.primary : Color.secondary)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .background(Color.primary.opacity(0.05))
+            .background(CodexTheme.cardBg)
 
-            Divider()
+            Divider().opacity(0.6)
 
             ScrollView(.horizontal, showsIndicators: true) {
                 SelectableRichTextView(
@@ -885,8 +885,8 @@ struct CodeBlockCard: View {
                 .padding(12)
             }
         }
-        .background(Color(nsColor: .textBackgroundColor).opacity(0.75))
+        .background(CodexTheme.inspectorBg)
         .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.12), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(CodexTheme.border, lineWidth: 1))
     }
 }

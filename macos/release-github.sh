@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 REPO="${1:-TheLambeosaurus/LambDa}"
-VERSION="${2:-3.7.2}"
+VERSION="${2:-3.8}"
 
 if ! command -v gh >/dev/null 2>&1; then
     echo "GitHub CLI (gh) not found. Install with: brew install gh && gh auth login"

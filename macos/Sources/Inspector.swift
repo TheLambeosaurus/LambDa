@@ -70,22 +70,22 @@ struct InspectorPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Responsive Top Tab Strip — NEVER cuts off text at any width!
+            // Unified 44pt Codex Right-Pane Tab Strip — NEVER cuts off text at any width!
             HStack(spacing: 4) {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 3) {
                         tabButton(.browser, icon: "safari", badge: browserAttentionBadge, compact: false)
-                        tabButton(.output, icon: "sparkles.rectangle.stack", badge: desk.currentChatArtifacts.count, compact: false)
-                        tabButton(.changes, icon: "arrow.triangle.branch", badge: desk.gitChanges.count, compact: false)
+                        tabButton(.output, icon: "doc.text", badge: desk.currentChatArtifacts.count, compact: false)
+                        tabButton(.changes, icon: "plusminus", badge: desk.gitChanges.count, compact: false)
                         tabButton(.files, icon: "folder", badge: desk.workspaceFiles.count, compact: false)
                         tabButton(.terminal, icon: "terminal", badge: desk.currentChatAllToolActivities.count, compact: false)
                         Spacer(minLength: 0)
                     }
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 3) {
                             tabButton(.browser, icon: "safari", badge: browserAttentionBadge, compact: true)
-                            tabButton(.output, icon: "sparkles.rectangle.stack", badge: desk.currentChatArtifacts.count, compact: true)
-                            tabButton(.changes, icon: "arrow.triangle.branch", badge: desk.gitChanges.count, compact: true)
+                            tabButton(.output, icon: "doc.text", badge: desk.currentChatArtifacts.count, compact: true)
+                            tabButton(.changes, icon: "plusminus", badge: desk.gitChanges.count, compact: true)
                             tabButton(.files, icon: "folder", badge: desk.workspaceFiles.count, compact: true)
                             tabButton(.terminal, icon: "terminal", badge: desk.currentChatAllToolActivities.count, compact: true)
                         }
@@ -94,24 +94,23 @@ struct InspectorPane: View {
 
                 Button {
                     withAnimation(.easeInOut(duration: 0.16)) {
-                        desk.settings.workbenchOnLeft.toggle()
+                        desk.settings.showRightPane = false
                     }
                 } label: {
-                    Image(systemName: "arrow.left.arrow.right")
+                    Image(systemName: "xmark")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .frame(width: 24, height: 24)
-                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain)
                 .fixedSize()
-                .help(desk.settings.workbenchOnLeft ? "Move Browser & Output pane to Right of Chat (Codex layout)" : "Move Browser & Output pane to Left of Chat")
+                .help("Hide right pane (⌘\\)")
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(Color(nsColor: .windowBackgroundColor))
+            .frame(height: CodexTheme.headerHeight)
+            .background(CodexTheme.inspectorBg)
 
-            Divider()
+            Divider().opacity(0.6)
 
             // Active Tab Content
             Group {
@@ -138,7 +137,7 @@ struct InspectorPane: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(CodexTheme.inspectorBg)
         .alert(
             "Write code to \(pendingApply?.path ?? "")?",
             isPresented: Binding(get: { pendingApply != nil }, set: { if !$0 { pendingApply = nil } })
@@ -205,14 +204,18 @@ struct InspectorPane: View {
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
-                        .background(active ? Color.teal.opacity(0.25) : Color.primary.opacity(0.08), in: Capsule())
+                        .background(
+                            (tab == .browser && badge > 0) ? Color.orange.opacity(0.22) : CodexTheme.subtleHover,
+                            in: Capsule()
+                        )
+                        .foregroundStyle((tab == .browser && badge > 0) ? Color.orange : Color.secondary)
                         .fixedSize()
                 }
             }
             .padding(.horizontal, compact ? 7 : 8)
             .padding(.vertical, 5)
-            .background(active ? Color.teal.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
-            .foregroundStyle(active ? Color.teal : Color.secondary)
+            .background(active ? CodexTheme.elevatedBg : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+            .foregroundStyle(active ? Color.primary : Color.secondary)
         }
         .buttonStyle(.plain)
     }
@@ -224,33 +227,41 @@ struct InspectorPane: View {
         let artifacts = desk.currentChatArtifacts
         if artifacts.isEmpty {
             VStack(spacing: 12) {
-                Image(systemName: "rectangle.and.text.magnifyingglass")
-                    .font(.system(size: 34))
-                    .foregroundStyle(.teal.opacity(0.65))
-                Text("Research & Chat Output")
-                    .font(.headline)
-                Text("Web research results, browser snapshots, generated code blocks, live file diffs, HTML/SVG previews, and command outputs appear here automatically.")
-                    .font(.system(size: 12.5))
+                Image(systemName: "doc.text.magnifyingglass")
+                    .font(.system(size: 30, weight: .light))
+                    .foregroundStyle(.secondary)
+                Text("Output & Research")
+                    .font(.system(size: 15, weight: .semibold))
+                Text("Web research results, browser snapshots, generated code blocks, live file diffs, HTML/SVG previews, and command outputs appear here.")
+                    .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: 280)
+                    .frame(maxWidth: 270)
                 HStack(spacing: 8) {
                     Button {
                         desk.inspectorTab = .browser
                     } label: {
-                        Label("Open Live Browser", systemImage: "safari")
+                        Label("Open Browser", systemImage: "safari")
+                            .font(.system(size: 12, weight: .medium))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(CodexTheme.primaryActionBg, in: RoundedRectangle(cornerRadius: 8))
+                            .foregroundStyle(CodexTheme.primaryActionFg)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.teal)
-                    .controlSize(.regular)
+                    .buttonStyle(.plain)
 
                     if desk.activeWorkspaceURL == nil {
                         Button {
                             desk.selectWorkspaceFolder()
                         } label: {
-                            Label("Open Folder", systemImage: "folder.badge.plus")
+                            Label("Open Folder", systemImage: "folder")
+                                .font(.system(size: 12, weight: .medium))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(CodexTheme.cardBg, in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(CodexTheme.border, lineWidth: 1))
                         }
-                        .controlSize(.regular)
+                        .buttonStyle(.plain)
                     }
                 }
                 .padding(.top, 4)
@@ -285,12 +296,12 @@ struct InspectorPane: View {
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 5)
                                 .background(
-                                    isSel ? Color.teal.opacity(0.16) : Color.primary.opacity(0.05),
+                                    isSel ? CodexTheme.elevatedBg : CodexTheme.cardBg,
                                     in: RoundedRectangle(cornerRadius: 7)
                                 )
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 7)
-                                        .stroke(isSel ? Color.teal.opacity(0.5) : Color.clear, lineWidth: 1)
+                                        .stroke(isSel ? Color.primary.opacity(0.22) : CodexTheme.border, lineWidth: 1)
                                 )
                             }
                             .buttonStyle(.plain)

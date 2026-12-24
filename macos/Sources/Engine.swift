@@ -275,7 +275,7 @@ struct PendingToolApproval: Identifiable {
 enum InspectorTab: String, CaseIterable, Identifiable {
     case browser = "Browser"
     case output = "Output"
-    case changes = "Changes"
+    case changes = "Diff"
     case files = "Files"
     case terminal = "Terminal"
     var id: String { rawValue }

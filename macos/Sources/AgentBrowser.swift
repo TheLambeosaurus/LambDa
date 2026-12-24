@@ -1179,8 +1179,8 @@ struct AgentBrowserPaneView: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4.5)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.primary.opacity(0.12), lineWidth: 1))
+                .background(CodexTheme.cardBg, in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(CodexTheme.border, lineWidth: 1))
 
                 Menu {
                     if let onAttachScreenshot, browser.hasLoadedPage {
@@ -1226,14 +1226,14 @@ struct AgentBrowserPaneView: View {
                 .fixedSize()
                 .help("Browser options & safety controls")
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(Color(nsColor: .windowBackgroundColor))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(CodexTheme.inspectorBg)
 
             if browser.isLoading && browser.loadProgress > 0 && browser.loadProgress < 1 {
                 ProgressView(value: browser.loadProgress)
                     .progressViewStyle(.linear)
-                    .tint(.teal)
+                    .tint(.blue)
                     .frame(height: 2)
             }
 
@@ -1244,7 +1244,7 @@ struct AgentBrowserPaneView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 7) {
                         Image(systemName: "person.badge.key.fill")
-                            .foregroundStyle(.teal)
+                            .foregroundStyle(.blue)
                         Text("Your turn in the browser")
                             .font(.system(size: 12.5, weight: .semibold))
                         Spacer()
@@ -1260,7 +1260,7 @@ struct AgentBrowserPaneView: View {
                             Label("Continue Agent", systemImage: "play.fill")
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(.teal)
+                        .tint(.blue)
                         .controlSize(.small)
 
                         Button("Stop Task", role: .destructive) {
@@ -1273,9 +1273,9 @@ struct AgentBrowserPaneView: View {
                     }
                 }
                 .padding(10)
-                .background(Color(nsColor: .windowBackgroundColor))
-                .overlay(Color.teal.opacity(0.14).allowsHitTesting(false))
-                .overlay(Rectangle().frame(height: 1).foregroundStyle(Color.teal.opacity(0.35)), alignment: .bottom)
+                .background(CodexTheme.inspectorBg)
+                .overlay(Color.blue.opacity(0.12).allowsHitTesting(false))
+                .overlay(Rectangle().frame(height: 1).foregroundStyle(Color.blue.opacity(0.30)), alignment: .bottom)
             } else if let act = browser.pendingAction {
                 VStack(alignment: .leading, spacing: 7) {
                     HStack(spacing: 7) {
@@ -1298,7 +1298,7 @@ struct AgentBrowserPaneView: View {
                             Label("Approve Click", systemImage: "checkmark")
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(.teal)
+                        .tint(.blue)
                         .controlSize(.small)
 
                         Button("Reject", role: .destructive) {
@@ -1310,7 +1310,7 @@ struct AgentBrowserPaneView: View {
                     }
                 }
                 .padding(10)
-                .background(Color(nsColor: .windowBackgroundColor))
+                .background(CodexTheme.inspectorBg)
                 .overlay(Color.orange.opacity(0.14).allowsHitTesting(false))
                 .overlay(Rectangle().frame(height: 1).foregroundStyle(Color.orange.opacity(0.35)), alignment: .bottom)
             } else if browser.isAgentControlling {
@@ -1318,7 +1318,7 @@ struct AgentBrowserPaneView: View {
                     ProgressView().controlSize(.mini)
                     Text(browser.agentStatusText.isEmpty ? "LambDa is using the browser…" : browser.agentStatusText)
                         .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.teal)
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                     Spacer()
                     Button("Take Over") {
@@ -1330,9 +1330,9 @@ struct AgentBrowserPaneView: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(Color(nsColor: .windowBackgroundColor))
-                .overlay(Color.teal.opacity(0.10).allowsHitTesting(false))
-                .overlay(Rectangle().frame(height: 1).foregroundStyle(Color.teal.opacity(0.25)), alignment: .bottom)
+                .background(CodexTheme.inspectorBg)
+                .overlay(Color.blue.opacity(0.08).allowsHitTesting(false))
+                .overlay(Rectangle().frame(height: 1).foregroundStyle(CodexTheme.border), alignment: .bottom)
             }
 
             if let err = browser.lastError, !err.isEmpty {
@@ -1354,7 +1354,7 @@ struct AgentBrowserPaneView: View {
                     AgentWebViewHost(webView: browser.webView)
                 } else {
                     browserEmptyLanding
-                        .background(Color(nsColor: .windowBackgroundColor))
+                        .background(CodexTheme.inspectorBg)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1363,8 +1363,8 @@ struct AgentBrowserPaneView: View {
                     .stroke(
                         browser.pendingAction != nil
                             ? Color.orange.opacity(0.75)
-                            : (browser.isAgentControlling ? Color.teal.opacity(0.70) : Color.clear),
-                        lineWidth: 2.5
+                            : (browser.isAgentControlling ? Color.blue.opacity(0.65) : Color.clear),
+                        lineWidth: 2
                     )
                     .allowsHitTesting(false)
             )
@@ -1373,17 +1373,19 @@ struct AgentBrowserPaneView: View {
 
     private var browserEmptyLanding: some View {
         ScrollView {
-            VStack(spacing: 14) {
-                Image(systemName: "safari.fill")
-                    .font(.system(size: 36))
-                    .foregroundStyle(.teal.opacity(0.8))
-                Text("LambDa Live Browser")
-                    .font(.system(size: 16, weight: .bold))
-                Text("Sign in to websites right here — LambDa can read pages, fill forms, and complete tasks like order returns or research with your approval on every sensitive click.")
-                    .font(.system(size: 12.5))
+            VStack(spacing: 16) {
+                Image(systemName: "safari")
+                    .font(.system(size: 32, weight: .light))
                     .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 320)
+                VStack(spacing: 5) {
+                    Text("Built-in Browser")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text("Sign in to websites directly here — LambDa inspects pages, fills forms, and pauses for your approval before sensitive clicks.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 300)
+                }
 
                 HStack(spacing: 8) {
                     quickSiteButton("Amazon Orders", url: "https://www.amazon.com/gp/css/order-history", icon: "shippingbox")
@@ -1391,17 +1393,18 @@ struct AgentBrowserPaneView: View {
                     quickSiteButton("GitHub", url: "https://github.com", icon: "chevron.left.forwardslash.chevron.right")
                 }
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Label("Your logins stay locally on your Mac inside WebKit", systemImage: "lock.shield")
-                    Label("Passwords & 2FA are always entered by you directly", systemImage: "key.fill")
-                    Label("Sensitive clicks (refund, buy, cancel, delete) require approval", systemImage: "hand.raised.fill")
+                VStack(alignment: .leading, spacing: 7) {
+                    Label("Logins stay locally on your Mac inside WebKit", systemImage: "lock.shield")
+                    Label("Passwords & 2FA are always entered by you", systemImage: "key")
+                    Label("Refunds, purchases, and cancellations ask approval", systemImage: "hand.raised")
                 }
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
                 .padding(12)
-                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+                .background(CodexTheme.cardBg, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(CodexTheme.border, lineWidth: 1))
             }
-            .padding(24)
+            .padding(28)
             .frame(maxWidth: .infinity)
         }
     }
@@ -1413,8 +1416,12 @@ struct AgentBrowserPaneView: View {
             Label(title, systemImage: icon)
                 .font(.system(size: 11.5, weight: .medium))
                 .lineLimit(1)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(CodexTheme.cardBg, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(CodexTheme.border, lineWidth: 1))
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
     }
 }
