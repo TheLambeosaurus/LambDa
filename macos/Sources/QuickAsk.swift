@@ -74,6 +74,7 @@ import Carbon.HIToolbox
 struct QuickAskView: View {
     @ObservedObject var desk: Desk
     var onDismiss: (() -> Void)? = nil
+    @Environment(\.openWindow) private var openWindow
 
     @State private var query = ""
     @State private var answer = ""
@@ -253,10 +254,7 @@ struct QuickAskView: View {
             // Footer actions
             HStack(spacing: 8) {
                 Button {
-                    NSApp.activate(ignoringOtherApps: true)
-                    if let mainWin = NSApp.windows.first(where: { $0.title == "LambDa" || $0.identifier?.rawValue.contains("main") == true }) {
-                        mainWin.makeKeyAndOrderFront(nil)
-                    }
+                    openMainWindow()
                     onDismiss?()
                 } label: {
                     Label("Open Full App", systemImage: "macwindow")
@@ -287,9 +285,7 @@ struct QuickAskView: View {
                             thinking: thinking,
                             modelName: desk.activeModelDisplayName
                         )
-                        if let mainWin = NSApp.windows.first(where: { $0.title == "LambDa" || $0.identifier?.rawValue.contains("main") == true }) {
-                            mainWin.makeKeyAndOrderFront(nil)
-                        }
+                        openMainWindow()
                         onDismiss?()
                     } label: {
                         Label("Continue in Chat →", systemImage: "arrow.up.forward.app")
@@ -304,7 +300,17 @@ struct QuickAskView: View {
             .background(Color.primary.opacity(0.025))
         }
         .frame(width: 480)
+        .background(Color(nsColor: .windowBackgroundColor))
         .onAppear { inputFocused = true }
+    }
+
+    private func openMainWindow() {
+        NSApp.activate(ignoringOtherApps: true)
+        if let mainWin = NSApp.windows.first(where: { ($0.title == "LambDa" || $0.identifier?.rawValue.contains("main") == true) && $0.isVisible }) {
+            mainWin.makeKeyAndOrderFront(nil)
+        } else {
+            openWindow(id: "main")
+        }
     }
 
     private func askQuick() {

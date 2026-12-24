@@ -74,6 +74,7 @@ struct ModelManagerSheet: View {
             }
         }
         .frame(width: 760, height: 640)
+        .background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
             for p in CloudProviderID.allCases {
                 draftKeys[p] = desk.providerKeys[p] ?? ""
@@ -289,10 +290,12 @@ struct ModelManagerSheet: View {
                     .controlSize(.small)
                     .help("Refresh live OpenRouter free models")
                 }
-                HStack(spacing: 10) {
-                    privacyLegendPill(icon: "lock.shield.fill", text: "Private · On-Device (Offline tab)", color: .green)
-                    privacyLegendPill(icon: "cloud.fill", text: "Free Cloud · No Training (Groq, Cerebras)", color: .blue)
-                    privacyLegendPill(icon: "exclamationmark.icloud.fill", text: "Free Cloud · May Log (Gemini, OpenRouter, Mistral, GitHub)", color: .orange)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        privacyLegendPill(icon: "lock.shield.fill", text: "Private · On-Device (Offline tab)", color: .green)
+                        privacyLegendPill(icon: "cloud.fill", text: "No Training (Groq, Cerebras)", color: .blue)
+                        privacyLegendPill(icon: "exclamationmark.icloud.fill", text: "May Log (Gemini, OpenRouter, Mistral, GitHub)", color: .orange)
+                    }
                 }
             }
             .padding(.horizontal, 16)
@@ -553,7 +556,7 @@ struct ModelManagerSheet: View {
     private func privacyLegendPill(icon: String, text: String, color: Color) -> some View {
         HStack(spacing: 4) {
             Image(systemName: icon).font(.system(size: 9.5))
-            Text(text).font(.system(size: 10, weight: .medium))
+            Text(text).font(.system(size: 10, weight: .medium)).lineLimit(1).fixedSize()
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 3)

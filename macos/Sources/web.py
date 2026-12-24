@@ -280,11 +280,14 @@ def discover(q):
 def search_pages(q):
     lower = q.lower()
     is_web_dev = bool(re.search(r'\b(css|html|javascript|js|typescript|ts|dom|fetch|flexbox|grid|browser|web\s+api|http|cors|svg)\b', lower))
-    tasks = [search_stackoverflow, search_wikipedia, search_gnews, search_hn]
-    if is_web_dev:
-        tasks.append(search_mdn)
-    else:
-        tasks.append(search_github)
+    is_coding = is_web_dev or bool(re.search(
+        r'\b(swift|swiftui|xcode|python|rust|golang|java|kotlin|cpp|c\+\+|react|node|npm|pip|git|github|docker|sql|api|sdk|framework|library|error|exception|crash|compile|build|regex|async|await|json|yaml|terminal|bash|zsh|linux|macos|ios)\b',
+        lower
+    ))
+    tasks = [search_wikipedia, search_gnews]
+    if is_coding:
+        tasks.extend([search_stackoverflow, search_hn])
+        tasks.append(search_mdn if is_web_dev else search_github)
     collected = []
     with cf.ThreadPoolExecutor(len(tasks)) as pool:
         futs = [pool.submit(fn, q) for fn in tasks]

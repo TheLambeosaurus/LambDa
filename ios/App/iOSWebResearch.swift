@@ -228,7 +228,12 @@ enum IOSWebResearch {
               let xml = String(data: data, encoding: .utf8) else { return [] }
 
         let titles = matches(in: xml, pattern: "<item>.*?<title>(.*?)</title>")
-        let cleaned = titles.prefix(5).map { "- " + decodeHTMLEntities(stripHTML($0)) }
+        let cleaned = titles.prefix(5).map { raw -> String in
+            let noCDATA = raw
+                .replacingOccurrences(of: "<![CDATA[", with: "")
+                .replacingOccurrences(of: "]]>", with: "")
+            return "- " + decodeHTMLEntities(stripHTML(noCDATA))
+        }
         guard !cleaned.isEmpty else { return [] }
         let fallbackURL = URL(string: "https://news.google.com/search?q=\(query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")") ?? url
         return [IOSWebExcerpt(

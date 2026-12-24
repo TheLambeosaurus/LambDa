@@ -6,17 +6,24 @@ import AppKit
 
 enum ANSIRenderer {
     static func render(_ raw: String) -> AttributedString {
+        // Strip non-color CSI (cursor/erase), OSC (window title), and CR noise while preserving SGR color codes (\e[...m)
+        let cleaned = raw
+            .replacingOccurrences(of: "\u{001B}\\][^\\u{0007}\\u{001B}]*(?:\\u{0007}|\\u{001B}\\\\)", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "\u{001B}\\[[0-9;?]*[A-Za-ln-z]", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "")
+
         let out = NSMutableAttributedString()
         var currentColor: NSColor = .labelColor
         var isBold = false
 
         let pattern = "\u{001B}\\[([0-9;]*)m"
         guard let regex = try? NSRegularExpression(pattern: pattern) else {
-            return AttributedString(raw)
+            return AttributedString(cleaned)
         }
 
-        let ns = raw as NSString
-        let matches = regex.matches(in: raw, range: NSRange(location: 0, length: ns.length))
+        let ns = cleaned as NSString
+        let matches = regex.matches(in: cleaned, range: NSRange(location: 0, length: ns.length))
         var cursor = 0
 
         func appendSegment(_ range: NSRange) {
@@ -86,9 +93,11 @@ struct TerminalEntry: Identifiable, Sendable {
     @Published var input: String = ""
     @Published var running: Bool = false
 
+    private var previousCWD: URL? = nil
     private var commandHistory: [String] = []
     private var historyIndex: Int? = nil
     private var activeProcess: Process? = nil
+    private let outputQueue = DispatchQueue(label: "lambda.terminal.output")
 
     var shortCWD: String {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -99,7 +108,10 @@ struct TerminalEntry: Identifiable, Sendable {
     }
 
     func syncWorkspace(_ root: URL?) {
-        if let root { cwd = root }
+        if let root, root != cwd {
+            previousCWD = cwd
+            cwd = root
+        }
     }
 
     func historyUp() {
@@ -131,9 +143,21 @@ struct TerminalEntry: Identifiable, Sendable {
 
     func interrupt() {
         guard let p = activeProcess, p.isRunning else { return }
-        kill(p.processIdentifier, SIGINT)
+        let pid = p.processIdentifier
+        // Signal both child processes and the shell itself cleanly
+        let killer = Process()
+        killer.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        killer.arguments = ["-INT", "-P", "\(pid)"]
+        try? killer.run()
+        kill(pid, SIGINT)
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.8) { [weak p] in
-            if let p, p.isRunning { p.terminate() }
+            if let p, p.isRunning {
+                let termKids = Process()
+                termKids.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+                termKids.arguments = ["-TERM", "-P", "\(pid)"]
+                try? termKids.run()
+                p.terminate()
+            }
         }
     }
 
@@ -158,21 +182,18 @@ struct TerminalEntry: Identifiable, Sendable {
         entries.append(TerminalEntry(id: entryID, cwdDisplay: shortCWD, command: cmd, output: "", exitCode: nil, running: true))
 
         let startCWD = cwd
+        let oldPWD = previousCWD?.path ?? startCWD.path
+        let escapedOldPWD = oldPWD.replacingOccurrences(of: "'", with: "'\\''")
+        let escapedStartCWD = startCWD.path.replacingOccurrences(of: "'", with: "'\\''")
         let sentinel = "__LAMBDA_CWD_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))__"
-        let wrapped = """
-        (\(cmd))
-        __ec=$?
-        printf '\\n\(sentinel)%s\\n' "$(pwd)"
-        exit $__ec
-        """
-        // Note: To persist `cd`, run directly in the shell without subshell parentheses:
         let statefulScript = """
+        cd -q '\(escapedOldPWD)' 2>/dev/null
+        cd -q '\(escapedStartCWD)' 2>/dev/null
         \(cmd)
         __ec=$?
         printf '\\n\(sentinel)%s\\n' "$(pwd)"
         exit $__ec
         """
-        _ = wrapped
         let startTime = Date()
 
         let proc = Process()
@@ -184,6 +205,7 @@ struct TerminalEntry: Identifiable, Sendable {
         if !basePath.contains("/opt/homebrew/bin") {
             env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + basePath
         }
+        env["OLDPWD"] = oldPWD
         env["TERM"] = "xterm-256color"
         env["CLICOLOR_FORCE"] = "1"
         proc.environment = env
@@ -194,25 +216,28 @@ struct TerminalEntry: Identifiable, Sendable {
         activeProcess = proc
 
         let readHandle = pipe.fileHandleForReading
+        var rawAccumulated = ""
+        let outQ = outputQueue
+
         readHandle.readabilityHandler = { [weak self] handle in
             let chunk = handle.availableData
             guard !chunk.isEmpty, let str = String(data: chunk, encoding: .utf8) else { return }
-            Task { @MainActor [weak self] in
-                guard let self, let idx = self.entries.firstIndex(where: { $0.id == entryID }) else { return }
-                var combined = self.entries[idx].output + str
-                if let range = combined.range(of: sentinel) {
-                    let after = combined[range.upperBound...]
-                    let newPath = after.split(separator: "\n").first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if let newPath, !newPath.isEmpty {
-                        self.cwd = URL(fileURLWithPath: newPath)
+            outQ.async {
+                rawAccumulated += str
+                if rawAccumulated.utf8.count > 52_000 {
+                    rawAccumulated = String(rawAccumulated.suffix(40_000))
+                }
+                let snapshot = rawAccumulated
+                Task { @MainActor [weak self] in
+                    guard let self, let idx = self.entries.firstIndex(where: { $0.id == entryID }), self.entries[idx].running else { return }
+                    if let range = snapshot.range(of: sentinel) {
+                        var cleaned = String(snapshot[..<range.lowerBound])
+                        if cleaned.hasSuffix("\n") { cleaned.removeLast() }
+                        self.entries[idx].output = cleaned
+                    } else {
+                        self.entries[idx].output = snapshot
                     }
-                    combined = String(combined[..<range.lowerBound])
-                    if combined.hasSuffix("\n") { combined.removeLast() }
                 }
-                if combined.utf8.count > 48_000 {
-                    combined = String(combined.suffix(36_000))
-                }
-                self.entries[idx].output = combined
             }
         }
 
@@ -223,27 +248,36 @@ struct TerminalEntry: Identifiable, Sendable {
             let code = Int(p.terminationStatus)
             let elapsed = Date().timeIntervalSince(startTime)
 
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if let idx = self.entries.firstIndex(where: { $0.id == entryID }) {
-                    var combined = self.entries[idx].output + tailStr
-                    if let range = combined.range(of: sentinel) {
-                        let after = combined[range.upperBound...]
-                        let newPath = after.split(separator: "\n").first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if let newPath, !newPath.isEmpty {
-                            self.cwd = URL(fileURLWithPath: newPath)
-                        }
-                        combined = String(combined[..<range.lowerBound])
-                        if combined.hasSuffix("\n") { combined.removeLast() }
-                    }
-                    self.entries[idx].output = combined.trimmingCharacters(in: .newlines)
-                    self.entries[idx].exitCode = code
-                    self.entries[idx].running = false
-                    self.entries[idx].durationSeconds = elapsed
+            outQ.async {
+                rawAccumulated += tailStr
+                var combined = rawAccumulated
+                var resolvedNewCWD: String? = nil
+                if let range = combined.range(of: sentinel) {
+                    let after = combined[range.upperBound...]
+                    resolvedNewCWD = after.split(separator: "\n").first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    combined = String(combined[..<range.lowerBound])
+                    if combined.hasSuffix("\n") { combined.removeLast() }
                 }
-                self.activeProcess = nil
-                self.running = false
-                onFinish?()
+                let finalOutput = combined.trimmingCharacters(in: .newlines)
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if let newPath = resolvedNewCWD, !newPath.isEmpty {
+                        let newURL = URL(fileURLWithPath: newPath)
+                        if newURL != startCWD {
+                            self.previousCWD = startCWD
+                            self.cwd = newURL
+                        }
+                    }
+                    if let idx = self.entries.firstIndex(where: { $0.id == entryID }) {
+                        self.entries[idx].output = finalOutput
+                        self.entries[idx].exitCode = code
+                        self.entries[idx].running = false
+                        self.entries[idx].durationSeconds = elapsed
+                    }
+                    self.activeProcess = nil
+                    self.running = false
+                    onFinish?()
+                }
             }
         }
 

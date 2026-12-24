@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 struct Main: View {
     @ObservedObject var d = Desk.shared
     @State private var showLeftSidebar = true
+    @State private var isCompactWidth = false
     @State private var showParamsPopover = false
     @State private var showFilePickerPopover = false
     @State private var filePickerSearch = ""
@@ -40,6 +41,13 @@ struct Main: View {
             }
         }
         .frame(minWidth: 320, minHeight: 380)
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { adaptLayout(for: geo.size.width) }
+                    .onChange(of: geo.size.width) { adaptLayout(for: geo.size.width) }
+            }
+        )
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             for provider in providers {
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in
@@ -213,19 +221,23 @@ struct Main: View {
                         }
                         Text("Models")
                             .font(.system(size: 11, weight: .medium))
+                            .lineLimit(1)
+                            .fixedSize()
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(Color.primary.opacity(0.06), in: Capsule())
                 }
                 .buttonStyle(.plain)
+                .fixedSize()
                 .keyboardShortcut("m")
                 .help("Manage Private On-Device & Free Online Models (⌘M)")
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 9)
         }
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+        .background(Color(nsColor: .windowBackgroundColor))
+        .overlay(Color.primary.opacity(0.028).allowsHitTesting(false))
     }
 
     private struct ChatSection {
@@ -419,216 +431,104 @@ struct Main: View {
         .help("Toggle Chats Sidebar (⌘⇧S)")
     }
 
-    private var experienceModePicker: some View {
-        Picker("", selection: $d.settings.experienceMode) {
-            ForEach(ExperienceMode.allCases) { mode in
-                Text(mode.rawValue).tag(mode)
-            }
+    private func adaptLayout(for width: CGFloat) {
+        let compact = width < 520
+        if isCompactWidth != compact { isCompactWidth = compact }
+        if width < 520 {
+            if showLeftSidebar { showLeftSidebar = false }
+            if d.settings.showRightPane { d.settings.showRightPane = false }
+        } else if width < 740 && showLeftSidebar && d.settings.showRightPane {
+            showLeftSidebar = false
         }
-        .pickerStyle(.segmented)
-        .frame(width: 136)
-        .fixedSize()
-        .disabled(d.running)
-        .onChange(of: d.settings.experienceMode) {
-            if d.settings.experienceMode == .everyday {
-                d.compareMode = false
-            }
-        }
-        .help("Switch between clean Everyday chat and full Code workbench")
-    }
-
-    private var codingModePicker: some View {
-        Picker("", selection: $d.settings.codingMode) {
-            ForEach(CodingMode.allCases) { mode in
-                Text(mode.rawValue).tag(mode)
-            }
-        }
-        .pickerStyle(.segmented)
-        .frame(width: 108)
-        .fixedSize()
-        .disabled(d.running)
-        .help(d.settings.codingMode.subtitle)
-    }
-
-    private func workspacePickerMenu(maxTitleWidth: CGFloat) -> some View {
-        Menu {
-            Button {
-                d.selectWorkspaceFolder()
-            } label: {
-                Label("Open Project Folder…", systemImage: "folder.badge.plus")
-            }
-            if d.activeWorkspaceURL != nil {
-                if let map = d.repoMap, !map.symbols.isEmpty {
-                    Text("Repo Map: \(map.symbols.count) symbols indexed")
-                        .font(.caption)
-                }
-                if let rules = d.projectRules {
-                    Button {
-                        d.openWorkspaceFilePreview(rules.filename)
-                    } label: {
-                        Label("Project Rules: \(rules.filename)", systemImage: "book.closed")
-                    }
-                }
-                Button {
-                    Task { await d.refreshWorkspaceState() }
-                } label: {
-                    Label("Refresh Files & Git Diff", systemImage: "arrow.clockwise")
-                }
-                Divider()
-                Button(role: .destructive) {
-                    d.setWorkspace(nil)
-                } label: {
-                    Label("Detach Workspace", systemImage: "xmark.circle")
-                }
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: d.activeWorkspaceURL != nil ? "folder.fill" : "folder")
-                    .foregroundStyle(d.activeWorkspaceURL != nil ? .teal : .secondary)
-                Text(d.activeChat?.workspaceName ?? "Folder")
-                    .font(.system(size: 12, weight: .medium))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: maxTitleWidth, alignment: .leading)
-                if let branch = d.workspaceBranch {
-                    Text(branch)
-                        .font(.system(size: 10, design: .monospaced))
-                        .lineLimit(1)
-                        .frame(maxWidth: 64)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(Color.teal.opacity(0.14), in: Capsule())
-                        .foregroundStyle(.teal)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .disabled(d.running)
     }
 
     private func modelPickerMenu(maxTitleWidth: CGFloat) -> some View {
         let tier = d.activePrivacyTier
         let tierColor: Color = tier == .privateOnDevice ? .green : (tier == .cloudMayLog ? .orange : .blue)
-        return Menu {
-            Section("Private · On-Device (Nothing Leaves Your Mac)") {
-                if d.appleOnDeviceAvailability.isAvailable {
-                    Button {
-                        d.selectedModel = AppleOnDeviceEngine.modelID
-                    } label: {
-                        HStack {
-                            if d.isUsingAppleOnDevice {
-                                Image(systemName: "checkmark")
-                            }
-                            Text("Apple On-Device  [Built-In Sandbox · Private]")
-                        }
-                    }
-                } else {
-                    Button {
-                        d.modelManagerTab = .offline
-                        d.showModelManager = true
-                    } label: {
-                        Label("Apple On-Device (\(d.appleOnDeviceAvailability.shortBadge))", systemImage: "lock.shield")
-                    }
-                }
-                ForEach(d.installedModels) { model in
-                    Button {
-                        d.selectedModel = model.name
-                    } label: {
-                        HStack {
-                            if model.name == d.selectedModel {
-                                Image(systemName: "checkmark")
-                            }
-                            Text(modelMenuLabel(model))
-                        }
-                    }
-                }
-            }
-            if !d.configuredCloudModels.isEmpty {
-                Section("Free Online · Cloud (Sent to Provider Servers)") {
-                    ForEach(d.configuredCloudModels) { model in
+        return HStack(spacing: 6) {
+            Circle()
+                .fill(tierColor)
+                .frame(width: 7.5, height: 7.5)
+            Menu {
+                Section("Private · On-Device (Nothing Leaves Your Mac)") {
+                    if d.appleOnDeviceAvailability.isAvailable {
                         Button {
-                            d.selectedModel = model.id
+                            d.selectedModel = AppleOnDeviceEngine.modelID
                         } label: {
                             HStack {
-                                if model.id == d.selectedModel {
+                                if d.isUsingAppleOnDevice {
                                     Image(systemName: "checkmark")
                                 }
-                                Text("\(model.displayName) · \(model.provider.shortName) [\(model.provider.privacyTier.compactBadge)]")
+                                Text("Apple On-Device  [Built-In Sandbox · Private]")
+                            }
+                        }
+                    } else {
+                        Button {
+                            d.modelManagerTab = .offline
+                            d.showModelManager = true
+                        } label: {
+                            Label("Apple On-Device (\(d.appleOnDeviceAvailability.shortBadge))", systemImage: "lock.shield")
+                        }
+                    }
+                    ForEach(d.installedModels) { model in
+                        Button {
+                            d.selectedModel = model.name
+                        } label: {
+                            HStack {
+                                if model.name == d.selectedModel {
+                                    Image(systemName: "checkmark")
+                                }
+                                Text(modelMenuLabel(model))
                             }
                         }
                     }
                 }
-            }
-            Divider()
-            Button {
-                d.modelManagerTab = .offline
-                d.showModelManager = true
-                Task { await d.refreshModels() }
+                if !d.configuredCloudModels.isEmpty {
+                    Section("Free Online · Cloud (Sent to Provider Servers)") {
+                        ForEach(d.configuredCloudModels) { model in
+                            Button {
+                                d.selectedModel = model.id
+                            } label: {
+                                HStack {
+                                    if model.id == d.selectedModel {
+                                        Image(systemName: "checkmark")
+                                    }
+                                    Text("\(model.displayName) · \(model.provider.shortName) [\(model.provider.privacyTier.compactBadge)]")
+                                }
+                            }
+                        }
+                    }
+                }
+                Divider()
+                Button {
+                    d.modelManagerTab = .offline
+                    d.showModelManager = true
+                    Task { await d.refreshModels() }
+                } label: {
+                    Label("Manage Private On-Device & Offline Models…", systemImage: "lock.shield")
+                }
+                Button {
+                    d.modelManagerTab = .freeOnline
+                    d.showModelManager = true
+                } label: {
+                    Label("Connect Free Online Models (Gemini, OpenRouter, Groq…)", systemImage: "cloud")
+                }
             } label: {
-                Label("Manage Private On-Device & Offline Models…", systemImage: "lock.shield")
-            }
-            Button {
-                d.modelManagerTab = .freeOnline
-                d.showModelManager = true
-            } label: {
-                Label("Connect Free Online Models (Gemini, OpenRouter, Groq…)", systemImage: "cloud")
-            }
-        } label: {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(tierColor)
-                    .frame(width: 7.5, height: 7.5)
                 Text(d.activeModelDisplayName)
                     .font(.system(size: 12.5, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .frame(maxWidth: maxTitleWidth, alignment: .leading)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9))
-                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: isCompactWidth ? 120 : maxTitleWidth, alignment: .leading)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Color.primary.opacity(0.055), in: Capsule())
+            .menuStyle(.borderlessButton)
+            .fixedSize()
         }
-        .menuStyle(.borderlessButton)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Color.primary.opacity(0.065), in: Capsule())
         .fixedSize()
         .disabled(d.running)
         .help("\(tier.shortLabel) — \(tier.explanation)")
-    }
-
-    @ViewBuilder
-    private var thinkToggleButton: some View {
-        if d.activeModelSupportsThinking {
-            Toggle(isOn: $d.reason) {
-                Image(systemName: "brain")
-                    .font(.system(size: 11.5, weight: .medium))
-            }
-            .toggleStyle(.button)
-            .controlSize(.small)
-            .tint(.purple)
-            .fixedSize()
-            .disabled(d.running)
-            .help(d.reason ? "Thinking enabled (click to disable)" : "Enable step-by-step reasoning trace")
-        }
-    }
-
-    private var compareToggleButton: some View {
-        Button {
-            d.compareMode.toggle()
-            if d.compareMode { d.ensureValidCompareModelB() }
-        } label: {
-            Image(systemName: "rectangle.split.2x1")
-                .foregroundStyle(d.compareMode ? .teal : .secondary)
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .disabled(d.running)
-        .help("Side-by-Side Model Comparison (/compare)")
     }
 
     private var paramsPopoverButton: some View {
@@ -644,26 +544,6 @@ struct Main: View {
         .popover(isPresented: $showParamsPopover, arrowEdge: .bottom) {
             parametersPopoverView
         }
-    }
-
-    private var rightPaneToggleButton: some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.16)) { d.settings.showRightPane.toggle() }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "sidebar.right")
-                    .foregroundStyle(d.settings.showRightPane ? .teal : .secondary)
-                if !d.currentChatArtifacts.isEmpty {
-                    Text("\(d.currentChatArtifacts.count)")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.teal)
-                }
-            }
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .keyboardShortcut("\\")
-        .help("Toggle Right Output Pane (⌘\\)")
     }
 
     private var parametersPopoverView: some View {
@@ -815,9 +695,9 @@ struct Main: View {
                         liveAssistantStreamView
                     }
 
-                    Color.clear.frame(height: 8).id("bottom")
+                    Color.clear.frame(height: 18).id("bottom")
                 }
-                .padding(.horizontal, 24)
+                .padding(.horizontal, isCompactWidth ? 14 : 24)
                 .padding(.vertical, 20)
                 .frame(maxWidth: 740, alignment: .leading)
                 .frame(maxWidth: .infinity)
@@ -1327,12 +1207,13 @@ struct Main: View {
                         .lineLimit(2)
                     Spacer(minLength: 4)
                     if d.hasAnyPrivateModel && !d.running {
-                        Button("Switch to Private") {
+                        Button(isCompactWidth ? "Private" : "Switch to Private") {
                             d.switchToBestPrivateModel()
                         }
                         .buttonStyle(.bordered)
                         .tint(.green)
                         .controlSize(.mini)
+                        .fixedSize()
                     }
                 }
                 .padding(.horizontal, 12)
@@ -1495,6 +1376,7 @@ struct Main: View {
                     Button { d.selectWorkspaceFolder() } label: {
                         Label(d.activeWorkspaceURL == nil ? "Open Project Folder…" : "Change Project Folder…", systemImage: "folder.badge.plus")
                     }
+                    .keyboardShortcut("o")
                     if d.activeWorkspaceURL != nil {
                         Button {
                             filePickerSearch = ""
@@ -1540,10 +1422,11 @@ struct Main: View {
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .frame(width: 28, height: 28)
-                        .background(Color.primary.opacity(0.07), in: Circle())
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
+                .frame(width: 28, height: 28)
+                .background(Color.primary.opacity(0.08), in: Circle())
                 .fixedSize()
                 .disabled(d.running || d.compareRunning)
                 .help("Attach files, open project folder, Web Research, Deep Thinking & more")
@@ -1627,7 +1510,7 @@ struct Main: View {
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
             .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.primary.opacity(0.10), lineWidth: 1))
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, isCompactWidth ? 10 : 18)
         .padding(.top, 6)
         .padding(.bottom, 14)
         .frame(maxWidth: 780)

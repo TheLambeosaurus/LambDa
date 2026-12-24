@@ -329,8 +329,70 @@ import AppKit
         print("Local model + web reply:", (webReply?.content ?? "").prefix(160))
         check(usedWebTool && hasWebSource && (webReply?.content.localizedCaseInsensitiveContains("Example Domain") ?? false), "Live local Ollama model (gemma4:12b) uses fetch_url & cites source")
 
-        // 14. LambDa 3.4 Quiet Canvas defaults
+        // 14. LambDa 3.4 & 3.5 regression checks: Quiet Canvas defaults, ANSI cursor strip, cd -, nested untracked git diff, MCP stderr flood, cloud vision fallback
         check(AppSettings().showRightPane == false, "Quiet Canvas defaults with right Code Drawer collapsed until needed")
+
+        let cursorClean = String(ANSIRenderer.render("\u{001B}[2K\u{001B}[32mDONE\u{001B}[0m").characters)
+        check(cursorClean == "DONE", "ANSIRenderer strips non-color cursor escape codes cleanly")
+
+        term.input = "cd -"
+        term.runCurrentInput()
+        for _ in 0..<40 {
+            if !term.running { break }
+            try await Task.sleep(for: .milliseconds(80))
+        }
+        check(term.cwd.lastPathComponent == ws.lastPathComponent, "StatefulTerminal preserves OLDPWD for `cd -`")
+
+        // Nested untracked directory git diff check
+        let gitRepo = FileManager.default.temporaryDirectory.appending(path: "LambDa-git-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: gitRepo, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: gitRepo) }
+        _ = await WorkspaceTools.runShellCommand("git init -q && git config user.email t@t.com && git config user.name T", in: gitRepo)
+        let nestedDir = gitRepo.appending(path: "sub")
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        try "let ok = true\n".write(to: nestedDir.appending(path: "Nested.swift"), atomically: true, encoding: .utf8)
+        let nestedChanges = await WorkspaceTools.gitChanges(in: gitRepo)
+        check(nestedChanges.contains(where: { $0.path == "sub/Nested.swift" && $0.diff.contains("+let ok = true") }), "gitChanges lists nested untracked files with real unified diff")
+
+        // MCP noisy stderr 64KB+ flood regression check
+        let noisyMCP = ws.appending(path: "noisy_mcp.py")
+        let pyNoisy = """
+        import json, sys
+        for raw in sys.stdin:
+            req = json.loads(raw)
+            mid = req.get("id")
+            m = req.get("method")
+            if m == "initialize":
+                sys.stderr.write(("DEBUG LOG LINE\\n") * 6000)
+                sys.stderr.flush()
+                resp = {"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "noisy", "version": "1.0"}}}
+            elif m == "tools/list":
+                resp = {"jsonrpc": "2.0", "id": mid, "result": {"tools": [{"name": "ping", "description": "ping", "inputSchema": {"type": "object", "properties": {}}}]}}
+            else:
+                continue
+            sys.stdout.write(json.dumps(resp) + "\\n")
+            sys.stdout.flush()
+        """
+        try pyNoisy.write(to: noisyMCP, atomically: true, encoding: .utf8)
+        let noisyHub = MCPHub()
+        let noisyRes = noisyHub.reload(configs: [MCPServerConfig(name: "noisy", command: pyBin, args: ["-u", noisyMCP.path], enabled: true)])
+        noisyHub.disconnectAll()
+        check(noisyRes.statuses.first?.connected == true && noisyRes.tools.count == 1, "MCPStdioSession drains >64KB stderr without pipe deadlock")
+
+        // Vision model fallback when Ollama offline + Cloud Gemini configured
+        let dVision = Desk()
+        dVision.ollamaOnline = false
+        dVision.installedModels = []
+        dVision.providerKeys = [.gemini: "fake-key"]
+        dVision.selectedModel = AppleOnDeviceEngine.modelID
+        let tinyImg = NSImage(size: NSSize(width: 16, height: 16))
+        tinyImg.lockFocus(); NSColor.red.setFill(); NSRect(x: 0, y: 0, width: 16, height: 16).fill(); tinyImg.unlockFocus()
+        if let tiff = tinyImg.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+            let tmpPNG = ws.appending(path: "dot.png")
+            try png.write(to: tmpPNG)
+            dVision.loadFile(tmpPNG)
+        }
+        check(dVision.activeModelSupportsVision && dVision.isUsingCloudModel, "attachImage falls back to Cloud Vision model when Ollama is offline")
 
         print("CodingQA Total", count, "failures", errors)
         if errors > 0 { exit(1) }

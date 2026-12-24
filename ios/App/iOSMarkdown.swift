@@ -7,11 +7,12 @@ enum IOSMarkdownBlock: Identifiable {
     case code(String, String, Int)
     case list(Bool, [String], Int)
     case quote(String, Int)
+    case divider(Int)
 
     var id: Int {
         switch self {
         case .heading(_, _, let i), .paragraph(_, let i), .code(_, _, let i),
-             .list(_, _, let i), .quote(_, let i): return i
+             .list(_, _, let i), .quote(_, let i), .divider(let i): return i
         }
     }
 }
@@ -52,6 +53,8 @@ struct IOSMarkdownView: View {
                     }
                 case .code(let lang, let code, _):
                     IOSCodeCard(language: lang, code: code)
+                case .divider:
+                    Divider().padding(.vertical, 4)
                 }
             }
         }
@@ -86,26 +89,43 @@ struct IOSMarkdownView: View {
                 out.append(.code(lang, buf.joined(separator: "\n"), next()))
                 continue
             }
+            if t == "---" || t == "***" || t == "___" { out.append(.divider(next())); i += 1; continue }
             if t.hasPrefix("### ") { out.append(.heading(3, String(t.dropFirst(4)), next())); i += 1; continue }
             if t.hasPrefix("## ") { out.append(.heading(2, String(t.dropFirst(3)), next())); i += 1; continue }
             if t.hasPrefix("# ") { out.append(.heading(1, String(t.dropFirst(2)), next())); i += 1; continue }
             if t.hasPrefix("> ") { out.append(.quote(String(t.dropFirst(2)), next())); i += 1; continue }
 
-            if t.hasPrefix("- ") || t.hasPrefix("* ") {
+            if t.hasPrefix("- ") || t.hasPrefix("* ") || t.hasPrefix("• ") {
                 var items: [String] = []
                 while i < lines.count {
                     let s = lines[i].trimmingCharacters(in: .whitespaces)
-                    if s.hasPrefix("- ") || s.hasPrefix("* ") { items.append(String(s.dropFirst(2))); i += 1 }
-                    else { break }
+                    if s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("• ") {
+                        items.append(String(s.dropFirst(2)).trimmingCharacters(in: .whitespaces))
+                        i += 1
+                    } else { break }
                 }
                 out.append(.list(false, items, next()))
+                continue
+            }
+
+            if let firstOrd = parseOrderedItem(t) {
+                var items: [String] = [firstOrd]
+                i += 1
+                while i < lines.count {
+                    let s = lines[i].trimmingCharacters(in: .whitespaces)
+                    if let nextOrd = parseOrderedItem(s) {
+                        items.append(nextOrd)
+                        i += 1
+                    } else { break }
+                }
+                out.append(.list(true, items, next()))
                 continue
             }
 
             var para: [String] = []
             while i < lines.count {
                 let s = lines[i].trimmingCharacters(in: .whitespaces)
-                if s.isEmpty || s.hasPrefix("```") || s.hasPrefix("# ") || s.hasPrefix("## ") || s.hasPrefix("### ") || s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("> ") {
+                if s.isEmpty || s.hasPrefix("```") || s == "---" || s == "***" || s.hasPrefix("# ") || s.hasPrefix("## ") || s.hasPrefix("### ") || s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("• ") || s.hasPrefix("> ") || parseOrderedItem(s) != nil {
                     break
                 }
                 para.append(lines[i]); i += 1
@@ -114,6 +134,19 @@ struct IOSMarkdownView: View {
             else { i += 1 }
         }
         return out
+    }
+
+    private func parseOrderedItem(_ line: String) -> String? {
+        var idx = line.startIndex
+        var digits = 0
+        while idx < line.endIndex && line[idx].isNumber {
+            digits += 1
+            idx = line.index(after: idx)
+        }
+        guard digits > 0, idx < line.endIndex, line[idx] == "." else { return nil }
+        let afterDot = line.index(after: idx)
+        guard afterDot < line.endIndex, line[afterDot] == " " else { return nil }
+        return String(line[line.index(after: afterDot)...]).trimmingCharacters(in: .whitespaces)
     }
 }
 

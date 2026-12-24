@@ -59,6 +59,7 @@ struct InspectorPane: View {
     @State private var editorSelection = ""
     @State private var editorSelRange: (Int, Int)? = nil
     @State private var savedFlash = false
+    @State private var pendingSwitchPath: String? = nil
     @State private var showAgentLogInActivity = false
 
     var body: some View {
@@ -116,6 +117,31 @@ struct InspectorPane: View {
             Button("Cancel", role: .cancel) { pendingApply = nil }
         } message: {
             Text("This writes the generated code into your active project folder and updates the Changes diff view.")
+        }
+        .alert(
+            "Save changes to \(editorPath)?",
+            isPresented: Binding(get: { pendingSwitchPath != nil }, set: { if !$0 { pendingSwitchPath = nil } })
+        ) {
+            Button("Save & Switch") {
+                desk.saveEditedWorkspaceFile(relativePath: editorPath, content: editorBuffer)
+                if let next = pendingSwitchPath {
+                    pendingSwitchPath = nil
+                    desk.openWorkspaceFilePreview(next)
+                }
+            }
+            Button("Discard Changes", role: .destructive) {
+                if let next = pendingSwitchPath {
+                    pendingSwitchPath = nil
+                    editorBuffer = desk.previewedWorkspaceFile?.content ?? ""
+                    desk.openWorkspaceFilePreview(next)
+                }
+            }
+            Button("Cancel", role: .cancel) { pendingSwitchPath = nil }
+        } message: {
+            Text("You have unsaved edits in \(editorPath).")
+        }
+        .onChange(of: desk.selectedArtifactID) {
+            previewMode = false
         }
     }
 
@@ -656,7 +682,15 @@ struct InspectorPane: View {
                         }
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            desk.openWorkspaceFilePreview(entry.relativePath)
+                            if editingWorkspaceFile,
+                               let cur = desk.previewedWorkspaceFile,
+                               cur.path != entry.relativePath,
+                               editorPath == cur.path,
+                               editorBuffer != cur.content {
+                                pendingSwitchPath = entry.relativePath
+                            } else {
+                                desk.openWorkspaceFilePreview(entry.relativePath)
+                            }
                         }
                     }
                     .listStyle(.inset)
@@ -966,6 +1000,10 @@ struct InspectorPane: View {
         do {
             let target = try WorkspaceTools.resolveSafePath(path, root: root)
             try WorkspaceTools.commitFileWrite(targetURL: target, content: code)
+            if desk.previewedWorkspaceFile?.path == path {
+                desk.previewedWorkspaceFile = (path: path, content: code, language: WorkspaceTools.languageForPath(path))
+                editorBuffer = code
+            }
             appliedBanner = path
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
                 if appliedBanner == path { appliedBanner = nil }
@@ -986,24 +1024,27 @@ struct NumberedCodeView: View {
     var body: some View {
         let lines = code.split(separator: "\n", omittingEmptySubsequences: false)
         let gutter = (1...max(1, lines.count)).map(String.init).joined(separator: "\n")
-        ScrollView([.vertical, .horizontal]) {
-            HStack(alignment: .top, spacing: 12) {
-                Text(verbatim: gutter)
-                    .font(.system(size: 12, design: .monospaced))
-                    .lineSpacing(3.5)
-                    .foregroundStyle(.tertiary)
-                    .multilineTextAlignment(.trailing)
-                    .frame(minWidth: 28, alignment: .trailing)
-                    .padding(.vertical, 12)
-                    .padding(.leading, 10)
+        GeometryReader { geo in
+            ScrollView([.vertical, .horizontal]) {
+                HStack(alignment: .top, spacing: 12) {
+                    Text(verbatim: gutter)
+                        .font(.system(size: 12, design: .monospaced))
+                        .lineSpacing(3.5)
+                        .foregroundStyle(.tertiary)
+                        .multilineTextAlignment(.trailing)
+                        .frame(minWidth: 28, alignment: .trailing)
+                        .padding(.vertical, 12)
+                        .padding(.leading, 10)
 
-                Text(SyntaxHighlighter.highlight(code, language: language))
-                    .font(.system(size: 12, design: .monospaced))
-                    .lineSpacing(3.5)
-                    .textSelection(.enabled)
-                    .padding(.vertical, 12)
-                    .padding(.trailing, 14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(SyntaxHighlighter.highlight(code, language: language))
+                        .font(.system(size: 12, design: .monospaced))
+                        .lineSpacing(3.5)
+                        .textSelection(.enabled)
+                        .padding(.vertical, 12)
+                        .padding(.trailing, 14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(minWidth: geo.size.width, minHeight: geo.size.height, alignment: .topLeading)
             }
         }
         .background(Color(nsColor: .textBackgroundColor).opacity(0.65))
@@ -1015,20 +1056,23 @@ struct UnifiedDiffView: View {
 
     var body: some View {
         let lines = diff.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        ScrollView([.vertical, .horizontal]) {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                    Text(verbatim: line.isEmpty ? " " : line)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(lineColor(line))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 1.5)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(lineBackground(line))
+        GeometryReader { geo in
+            ScrollView([.vertical, .horizontal]) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                        Text(verbatim: line.isEmpty ? " " : line)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(lineColor(line))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 1.5)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(lineBackground(line))
+                    }
                 }
+                .padding(.vertical, 8)
+                .textSelection(.enabled)
+                .frame(minWidth: geo.size.width, minHeight: geo.size.height, alignment: .topLeading)
             }
-            .padding(.vertical, 8)
-            .textSelection(.enabled)
         }
         .background(Color(nsColor: .textBackgroundColor).opacity(0.7))
     }

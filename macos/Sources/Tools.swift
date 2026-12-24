@@ -667,9 +667,20 @@ enum WorkspaceTools {
                 var timedOut = false
                 if finished.wait(timeout: deadline) == .timedOut {
                     timedOut = true
+                    let pid = proc.processIdentifier
+                    let k1 = Process()
+                    k1.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+                    k1.arguments = ["-TERM", "-P", "\(pid)"]
+                    try? k1.run()
                     proc.terminate()
                     _ = finished.wait(timeout: .now() + 1.5)
-                    if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
+                    if proc.isRunning {
+                        let k2 = Process()
+                        k2.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+                        k2.arguments = ["-KILL", "-P", "\(pid)"]
+                        try? k2.run()
+                        kill(pid, SIGKILL)
+                    }
                 }
 
                 _ = group.wait(timeout: .now() + 2.0)
@@ -891,7 +902,7 @@ enum WorkspaceTools {
     }
 
     static func gitChanges(in root: URL) async -> [GitFileChange] {
-        let status = await runShellCommand("git status --porcelain=v1 2>/dev/null", in: root, timeoutSeconds: 5)
+        let status = await runShellCommand("git status --porcelain=v1 -uall 2>/dev/null", in: root, timeoutSeconds: 5)
         guard status.exitCode == 0, status.output != "(no output)" else { return [] }
         let lines = status.output.split(separator: "\n").map(String.init)
         var changes: [GitFileChange] = []

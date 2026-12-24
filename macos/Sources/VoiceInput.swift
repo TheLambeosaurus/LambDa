@@ -71,6 +71,11 @@ import Speech
 
         let inputNode = audioEngine.inputNode
         let format = inputNode.outputFormat(forBus: 0)
+        guard format.channelCount > 0 && format.sampleRate > 0 else {
+            statusMessage = "No active microphone input device detected on this Mac."
+            stop()
+            return
+        }
         inputNode.removeTap(onBus: 0)
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             request.append(buffer)

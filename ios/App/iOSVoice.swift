@@ -67,6 +67,11 @@ import Speech
 
         let input = audioEngine.inputNode
         let format = input.outputFormat(forBus: 0)
+        guard format.channelCount > 0 && format.sampleRate > 0 else {
+            voiceError = "No active microphone input available right now."
+            stopDictation()
+            return
+        }
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
             req.append(buffer)
@@ -113,6 +118,7 @@ import Speech
         stopSpeaking()
         let clean = text
             .replacingOccurrences(of: "```[\\s\\S]*?```", with: " code snippet ", options: .regularExpression)
+            .replacingOccurrences(of: "\\[([^\\]]+)\\]\\([^\\)]+\\)", with: "$1", options: .regularExpression)
             .replacingOccurrences(of: "[#*`_~>]", with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }

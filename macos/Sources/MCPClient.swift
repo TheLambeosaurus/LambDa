@@ -57,6 +57,8 @@ final class MCPStdioSession: @unchecked Sendable {
     private var process: Process?
     private var stdinHandle: FileHandle?
     private var stdoutHandle: FileHandle?
+    private var stderrHandle: FileHandle?
+    private var recentStderr = ""
     private var nextID: Int = 1
     private var readBuffer = Data()
     private let lock = NSLock()
@@ -72,9 +74,9 @@ final class MCPStdioSession: @unchecked Sendable {
     func connect() throws -> [MCPToolDescriptor] {
         disconnect()
         let proc = Process()
-        let resolvedCmd = resolveCommand(config.command)
-        proc.executableURL = URL(fileURLWithPath: resolvedCmd)
-        proc.arguments = config.args
+        let (execPath, execArgs) = resolveExecutable(config.command, args: config.args)
+        proc.executableURL = URL(fileURLWithPath: execPath)
+        proc.arguments = execArgs
 
         var env = ProcessInfo.processInfo.environment
         let basePath = env["PATH"] ?? "/usr/bin:/bin"
@@ -93,10 +95,25 @@ final class MCPStdioSession: @unchecked Sendable {
         proc.standardOutput = outPipe
         proc.standardError = errPipe
 
+        // Continuously drain stderr so noisy MCP servers never deadlock on a full 64KB OS pipe buffer
+        let errReader = errPipe.fileHandleForReading
+        errReader.readabilityHandler = { [weak self] handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            if let s = String(data: chunk, encoding: .utf8), let self {
+                let updated = (self.recentStderr + s)
+                self.recentStderr = updated.count > 2000 ? String(updated.suffix(2000)) : updated
+            }
+        }
+
         try proc.run()
         self.process = proc
         self.stdinHandle = inPipe.fileHandleForWriting
         self.stdoutHandle = outPipe.fileHandleForReading
+        self.stderrHandle = errReader
 
         // 1. JSON-RPC initialize
         let initResp = try sendRequest(method: "initialize", params: [
@@ -166,6 +183,10 @@ final class MCPStdioSession: @unchecked Sendable {
     func disconnect() {
         lock.lock()
         defer { lock.unlock() }
+        stderrHandle?.readabilityHandler = nil
+        try? stderrHandle?.close()
+        stderrHandle = nil
+        recentStderr = ""
         try? stdinHandle?.close()
         stdinHandle = nil
         stdoutHandle = nil
@@ -176,15 +197,15 @@ final class MCPStdioSession: @unchecked Sendable {
         readBuffer = Data()
     }
 
-    private func resolveCommand(_ cmd: String) -> String {
-        if cmd.hasPrefix("/") { return cmd }
+    private func resolveExecutable(_ cmd: String, args: [String]) -> (String, [String]) {
+        if cmd.hasPrefix("/") { return (cmd, args) }
         for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
             let candidate = dir + "/" + cmd
             if FileManager.default.isExecutableFile(atPath: candidate) {
-                return candidate
+                return (candidate, args)
             }
         }
-        return "/usr/bin/env"
+        return ("/usr/bin/env", [cmd] + args)
     }
 
     private func sendNotification(method: String, params: [String: Any]) throws {
