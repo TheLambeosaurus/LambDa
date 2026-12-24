@@ -26,7 +26,18 @@ enum WebResearch {
         var out: [String] = []
         for match in regex.matches(in: text, range: range) {
             if let r = Range(match.range, in: text) {
-                let cleaned = String(text[r]).trimmingCharacters(in: CharacterSet(charactersIn: ".,;!?)"))
+                var cleaned = String(text[r]).trimmingCharacters(in: CharacterSet(charactersIn: ".,;!?']"))
+                // Preserve balanced parentheses inside URLs (e.g. Wikipedia's Swift_(programming_language))
+                while cleaned.hasSuffix(")") {
+                    let opens = cleaned.filter { $0 == "(" }.count
+                    let closes = cleaned.filter { $0 == ")" }.count
+                    if closes > opens {
+                        cleaned.removeLast()
+                        cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: ".,;!?']"))
+                    } else {
+                        break
+                    }
+                }
                 if cleaned.lowercased().hasPrefix("https://"), !seen.contains(cleaned) {
                     seen.insert(cleaned)
                     out.append(cleaned)

@@ -452,6 +452,10 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
 
     func loadHTMLForTesting(_ html: String, baseURL: URL? = URL(string: "https://example.test/")) async {
         hasLoadedPage = true
+        if let dangling = navContinuation {
+            navContinuation = nil
+            dangling.resume()
+        }
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             navContinuation = cont
             webView.loadHTMLString(html, baseURL: baseURL)
@@ -562,6 +566,10 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
                 host: host
             )
             onNeedsAttention?()
+            if let dangling = actionApprovalContinuation {
+                actionApprovalContinuation = nil
+                dangling.resume(returning: false)
+            }
             let approved = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
                 actionApprovalContinuation = cont
             }
@@ -689,6 +697,10 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
         agentStatusText = "Waiting for you in the browser…"
         onNeedsAttention?()
 
+        if let dangling = userWaitContinuation {
+            userWaitContinuation = nil
+            dangling.resume(returning: .cancel)
+        }
         let decision = await withCheckedContinuation { (cont: CheckedContinuation<BrowserUserDecision, Never>) in
             userWaitContinuation = cont
         }
@@ -710,6 +722,10 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
     // MARK: - Private WebView Helpers
 
     private func loadAndWait(url: URL, timeoutSeconds: Double) async {
+        if let dangling = navContinuation {
+            navContinuation = nil
+            dangling.resume()
+        }
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             navContinuation = cont
             webView.load(URLRequest(url: url))
@@ -725,6 +741,10 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
 
     private func waitForCurrentLoad(timeoutSeconds: Double) async {
         guard webView.isLoading else { return }
+        if let dangling = navContinuation {
+            navContinuation = nil
+            dangling.resume()
+        }
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             navContinuation = cont
             Task { @MainActor [weak self] in
@@ -1066,6 +1086,29 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
       var ox = 0, oy = 0;
       var doc = document;
 
+      function resolveLabel(node, ownerDoc) {
+        var d = ownerDoc || node.ownerDocument || document;
+        var aria = node.getAttribute('aria-label') || '';
+        if (aria) return aria;
+        var rootNode = (node.getRootNode && node.getRootNode()) || d;
+        var lb = node.getAttribute('aria-labelledby');
+        if (lb) {
+          var lbEl = (rootNode.getElementById && rootNode.getElementById(lb)) || d.getElementById(lb);
+          if (lbEl) return lbEl.innerText || lbEl.textContent || '';
+        }
+        if (node.id) {
+          var fl = (rootNode.querySelector && rootNode.querySelector('label[for="' + CSS.escape(node.id) + '"]'))
+            || d.querySelector('label[for="' + CSS.escape(node.id) + '"]');
+          if (fl) return fl.innerText || fl.textContent || '';
+        }
+        var cl = node.closest && node.closest('label');
+        if (cl) {
+          var ct = cl.innerText || cl.textContent || '';
+          if (ct.trim()) return ct;
+        }
+        return node.innerText || node.value || node.title || node.placeholder || '';
+      }
+
       if (args.id && args.id > 0 && window.__lambdaElements && window.__lambdaElements[args.id]) {
         rec = window.__lambdaElements[args.id];
         el = rec.el; ox = rec.ox || 0; oy = rec.oy || 0; doc = rec.doc || document;
@@ -1081,7 +1124,7 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
           var cand = map[keys[i]];
           var n = cand && cand.el;
           if (!n) continue;
-          var t = ((n.getAttribute('aria-label') || n.innerText || n.value || '') + '').toLowerCase().trim();
+          var t = String(resolveLabel(n, cand.doc) || '').replace(/\s+/g, ' ').toLowerCase().trim();
           if (t && (t === needle || t.indexOf(needle) >= 0)) {
             rec = cand; el = n; ox = cand.ox || 0; oy = cand.oy || 0; doc = cand.doc || document;
             break;
@@ -1111,28 +1154,7 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
       document.documentElement.appendChild(ring);
 
       var idVal = parseInt(el.getAttribute('data-lambda-id') || String(args.id || -1), 10);
-      function resolveLabel(node) {
-        var aria = node.getAttribute('aria-label') || '';
-        if (aria) return aria;
-        var rootNode = (node.getRootNode && node.getRootNode()) || doc;
-        var lb = node.getAttribute('aria-labelledby');
-        if (lb) {
-          var lbEl = (rootNode.getElementById && rootNode.getElementById(lb)) || doc.getElementById(lb);
-          if (lbEl) return lbEl.innerText || lbEl.textContent || '';
-        }
-        if (node.id) {
-          var fl = (rootNode.querySelector && rootNode.querySelector('label[for="' + CSS.escape(node.id) + '"]'))
-            || doc.querySelector('label[for="' + CSS.escape(node.id) + '"]');
-          if (fl) return fl.innerText || fl.textContent || '';
-        }
-        var cl = node.closest && node.closest('label');
-        if (cl) {
-          var ct = cl.innerText || cl.textContent || '';
-          if (ct.trim()) return ct;
-        }
-        return node.innerText || node.value || node.title || node.placeholder || '';
-      }
-      var lbl = String(resolveLabel(el) || '').replace(/\s+/g, ' ').trim().slice(0, 100);
+      var lbl = String(resolveLabel(el, doc) || '').replace(/\s+/g, ' ').trim().slice(0, 100);
       return JSON.stringify({
         found: true,
         id: idVal,
@@ -1492,7 +1514,7 @@ struct AgentBrowserPaneView: View {
                 .overlay(Rectangle().frame(height: 1).foregroundStyle(Color.orange.opacity(0.35)), alignment: .bottom)
             } else if browser.isAgentControlling {
                 HStack(spacing: 7) {
-                    ProgressView().controlSize(.mini)
+                    CalmSpinner(size: 11)
                     Text(browser.agentStatusText.isEmpty ? "LambDa is using the browser…" : browser.agentStatusText)
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(.secondary)

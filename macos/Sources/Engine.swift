@@ -62,7 +62,7 @@ enum StreamEngine {
         numCtx: Int,
         numPredict: Int,
         temperature: Double,
-        initialTimeoutSeconds: Double = 120,
+        initialTimeoutSeconds: Double = 240,
         interTokenTimeoutSeconds: Double = 45,
         onThinking: @MainActor (String) -> Void,
         onContent: @MainActor (String) -> Void
@@ -121,7 +121,6 @@ enum StreamEngine {
             }
             throw ChatIssue.message("Cannot reach local Ollama at \(baseURL). Make sure Ollama is running.")
         }
-        watchdog.tick()
 
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             var errBody = ""
@@ -486,7 +485,24 @@ struct ChatRunState {
     }
 
     private let persistence = ChatPersistenceActor(directory: dataFolder)
+    private let settingsQueue = DispatchQueue(label: "com.trentonrobison.lambda.settings", qos: .utility)
     private var pendingSaveTask: Task<Void, Never>? = nil
+    private var isRefreshingModels = false
+    private var isRefreshingWorkspace = false
+    private var lastActiveRefreshAt = Date.distantPast
+    private struct ArtifactsCacheKey: Equatable {
+        var chatID: UUID?
+        var messageCount: Int
+        var lastMessageID: UUID?
+        var lastMessageLen: Int
+        var lastToolStatusesHash: Int
+        var running: Bool
+        var liveToolCount: Int
+        var liveToolStatusesHash: Int
+        var draftFenceBucket: Int
+    }
+    private var cachedArtifactsKey: ArtifactsCacheKey? = nil
+    private var cachedArtifactsValue: [OutputArtifact] = []
     let saveURL = dataFolder.appending(path: "chats.json")
     let settingsURL = dataFolder.appending(path: "settings.json")
     var saveEnabled = true
@@ -667,10 +683,14 @@ struct ChatRunState {
             InstalledModel(name: "qwen3:4b", sizeBytes: 2_497_293_931, parameterSize: "4.0B", quantization: "Q4_K_M", family: "qwen3", runner: "ggml", capabilities: ["completion", "tools", "thinking"], contextLength: 262144)
         ]
         #else
-        providerKeys = ProviderKeyStore.loadAll()
         mcpServers = MCPConfigStore.load()
         ollamaInstalledLocally = OllamaClient.detectOllamaInstallation() != nil
         Task {
+            // Load Keychain keys off the main thread so startup never stalls on securityd IPC
+            let loadedKeys = await Task.detached(priority: .userInitiated) {
+                ProviderKeyStore.loadAll()
+            }.value
+            self.providerKeys = loadedKeys
             await refreshModels()
             await refreshOpenRouterFreeCatalog()
             if !mcpServers.isEmpty {
@@ -784,18 +804,41 @@ struct ChatRunState {
         return LogRedactor.scrub(lines.joined(separator: "\n"))
     }
 
-    private func saveSettings() {
+    private func saveSettings(immediate: Bool = false) {
         #if !QA
         guard saveEnabled else { return }
-        try? JSONEncoder().encode(settings).write(to: settingsURL, options: .atomic)
+        let snapshot = settings
+        let url = settingsURL
+        if immediate {
+            try? JSONEncoder().encode(snapshot).write(to: url, options: .atomic)
+        } else {
+            settingsQueue.async {
+                try? JSONEncoder().encode(snapshot).write(to: url, options: .atomic)
+            }
+        }
         #endif
+    }
+
+    func handleAppDidBecomeActive() {
+        let now = Date()
+        guard now.timeIntervalSince(lastActiveRefreshAt) >= 3.0 else { return }
+        lastActiveRefreshAt = now
+        Task {
+            await refreshModels()
+            await refreshWorkspaceState()
+        }
     }
 
     // MARK: - Model Management
 
     func refreshModels() async {
+        guard !isRefreshingModels else { return }
+        isRefreshingModels = true
+        defer { isRefreshingModels = false }
         appleOnDeviceAvailability = AppleOnDeviceEngine.checkAvailability()
-        ollamaInstalledLocally = OllamaClient.detectOllamaInstallation() != nil
+        ollamaInstalledLocally = await Task.detached(priority: .utility) {
+            OllamaClient.detectOllamaInstallation() != nil
+        }.value
         let targetURL: String
         if let discovered = await OllamaClient.discoverLocalEndpoint(preferred: settings.ollamaBaseURL) {
             if settings.ollamaBaseURL != discovered {
@@ -1099,6 +1142,9 @@ struct ChatRunState {
             repoMap = nil
             return
         }
+        guard !isRefreshingWorkspace else { return }
+        isRefreshingWorkspace = true
+        defer { isRefreshingWorkspace = false }
         async let branchTask = WorkspaceTools.gitBranch(in: root)
         async let changesTask = WorkspaceTools.gitChanges(in: root)
         let (files, rules, map) = await Task.detached(priority: .utility) {
@@ -1746,10 +1792,28 @@ struct ChatRunState {
         compareSlotB = CompareSlot()
     }
 
-    // MARK: - Artifact Aggregation for Right Output Pane
+    // MARK: - Artifact Aggregation for Right Output Pane (Cached to Prevent Per-Keystroke Markdown Re-Parses)
 
     var currentChatArtifacts: [OutputArtifact] {
         guard let chat = activeChat else { return [] }
+        let lastMsg = chat.messages.last
+        let lastToolsHash = lastMsg?.toolCalls?.reduce(0) { ($0 &* 31) &+ $1.status.hashValue &+ $1.output.count } ?? 0
+        let liveToolsHash = liveTools.reduce(0) { ($0 &* 31) &+ $1.status.hashValue &+ $1.output.count }
+        let draftFenceBucket = running ? (draft.contains("```") ? draft.count / 120 : 0) : 0
+        let key = ArtifactsCacheKey(
+            chatID: chat.id,
+            messageCount: chat.messages.count,
+            lastMessageID: lastMsg?.id,
+            lastMessageLen: lastMsg?.content.count ?? 0,
+            lastToolStatusesHash: lastToolsHash,
+            running: running,
+            liveToolCount: liveTools.count,
+            liveToolStatusesHash: liveToolsHash,
+            draftFenceBucket: draftFenceBucket
+        )
+        if cachedArtifactsKey == key {
+            return cachedArtifactsValue
+        }
         var list: [OutputArtifact] = []
 
         func collectTools(_ tools: [ToolActivity], messageID: UUID, sources: [Source] = []) {
@@ -1829,6 +1893,8 @@ struct ChatRunState {
                 ))
             }
         }
+        cachedArtifactsKey = key
+        cachedArtifactsValue = list
         return list
     }
 
@@ -1978,6 +2044,7 @@ struct ChatRunState {
         mcpHub.disconnectAll()
         for task in pullTasks.values { task.cancel() }
         pullTasks.removeAll()
+        saveSettings(immediate: true)
         save(immediate: true)
     }
 
@@ -2537,8 +2604,12 @@ struct ChatRunState {
                             }
                         } else if rawCall.name == "find_symbol", let root = workspaceRoot {
                             let q = (rawCall.arguments["query"] as? String) ?? ""
-                            let snap = repoMap ?? RepoMap.build(in: root)
-                            let out = RepoMap.search(query: q, in: snap)
+                            let existingMap = self.repoMap
+                            let (snap, out) = await Task.detached(priority: .userInitiated) {
+                                let s = existingMap ?? RepoMap.build(in: root)
+                                return (s, RepoMap.search(query: q, in: s))
+                            }.value
+                            if self.repoMap == nil { self.repoMap = snap }
                             activity = ToolActivity(
                                 id: rawCall.id, name: "find_symbol",
                                 summary: "Find symbol \"\(q.prefix(40))\"",
@@ -2598,13 +2669,20 @@ struct ChatRunState {
                                 activeRuns[targetChatID]?.liveTools[toolIndex] = activity
                             }
                         } else if let root = workspaceRoot {
-                            let prepared = WorkspaceTools.prepareToolCall(
-                                id: rawCall.id,
-                                name: rawCall.name,
-                                arguments: rawCall.arguments,
-                                workspaceRoot: root,
-                                autoApproveEdits: settings.autoApproveEdits || sessionAutoApproveEdits
-                            )
+                            let callID = rawCall.id
+                            let callName = rawCall.name
+                            let callArgs = rawCall.arguments
+                            let autoEdits = settings.autoApproveEdits || sessionAutoApproveEdits
+                            // Run file scans, regex code search, and diff computation off the main thread so the UI never freezes!
+                            let prepared = await Task.detached(priority: .userInitiated) {
+                                WorkspaceTools.prepareToolCall(
+                                    id: callID,
+                                    name: callName,
+                                    arguments: callArgs,
+                                    workspaceRoot: root,
+                                    autoApproveEdits: autoEdits
+                                )
+                            }.value
 
                             activity = prepared.activity
                             activeRuns[targetChatID]?.liveTools.append(activity)
@@ -2764,7 +2842,7 @@ struct ChatRunState {
         return nil
     }
 
-    private func buildBaseTranscript(
+    func buildBaseTranscript(
         messages: [Message],
         pages: [Page],
         modelName: String,
@@ -2876,12 +2954,16 @@ struct ChatRunState {
                 if i == 0 {
                     let allowedChars = max(400, min(remainingBytes, max(400, (remainingTokens - images.count * 512) * 3)))
                     text = String(text.prefix(allowedChars))
+                    let byteCap = max(400, remainingBytes)
+                    while text.utf8.count > byteCap && text.count > 100 {
+                        text = String(text.prefix(max(100, text.count - max(32, text.count / 10))))
+                    }
                 } else {
                     break
                 }
             }
-            remainingTokens -= ContextBudget.estimateTokens(text) + images.count * 512 + 8
-            remainingBytes -= text.utf8.count
+            remainingTokens = max(0, remainingTokens - (ContextBudget.estimateTokens(text) + images.count * 512 + 8))
+            remainingBytes = max(0, remainingBytes - text.utf8.count)
 
             var entry: [String: Any] = ["role": msg.role, "content": text]
             if !images.isEmpty {

@@ -436,10 +436,22 @@ struct IOSChatRootView: View {
             }
 
             if !store.errorMessage.isEmpty {
-                HStack {
+                HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                    Text(store.errorMessage).font(.caption).foregroundStyle(.orange)
+                    Text(store.errorMessage).font(.caption).foregroundStyle(.orange).lineLimit(3)
                     Spacer()
+                    if !store.running, let fallback = store.nextFallbackModel() {
+                        Button("Retry on \(fallback.displayName.prefix(16))") {
+                            store.retryOnFallbackModel(fallback) { reply in
+                                if store.settings.autoReadAloud {
+                                    voice.toggleReadAloud(messageID: reply.id, text: reply.content)
+                                }
+                            }
+                        }
+                        .font(.caption2.bold())
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
                     Button { store.errorMessage = "" } label: { Image(systemName: "xmark") }.font(.caption2)
                 }
                 .padding(.horizontal, 14)

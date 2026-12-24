@@ -308,6 +308,22 @@ import AudioToolbox
 
     // MARK: - Send, Stream & Regenerate
 
+    func nextFallbackModel() -> IOSModelOption? {
+        let curID = activeModel?.id
+        return availableModels.first { $0.id != curID }
+    }
+
+    func retryOnFallbackModel(_ model: IOSModelOption, onComplete: ((IOSMessage) -> Void)? = nil) {
+        guard !running else { return }
+        settings.selectedModelID = model.id
+        errorMessage = ""
+        if !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || attachedImage != nil {
+            send(onComplete: onComplete)
+        } else {
+            regenerateLast(onComplete: onComplete)
+        }
+    }
+
     func stop() {
         activeTask?.cancel()
     }
@@ -498,7 +514,6 @@ import AudioToolbox
             var emittedAny = false
             do {
                 let (bytes, resp) = try await session.bytes(for: req)
-                watchdog.tick()
                 if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                     if StreamRetryPolicy.isRetryableHTTPStatus(http.statusCode) && attempt < maxRetries {
                         let wait = StreamRetryPolicy.backoffSeconds(attempt: attempt, retryAfterHeader: http.value(forHTTPHeaderField: "Retry-After"))
@@ -524,8 +539,11 @@ import AudioToolbox
                     let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
                     if payload == "[DONE]" { break }
                     guard let data = payload.data(using: .utf8),
-                          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                          let choices = obj["choices"] as? [[String: Any]],
+                          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                    if let errObj = obj["error"] as? [String: Any], let msg = errObj["message"] as? String {
+                        throw LambDaIssue.message("\(model.provider.shortName): \(msg)")
+                    }
+                    guard let choices = obj["choices"] as? [[String: Any]],
                           let delta = choices.first?["delta"] as? [String: Any] else { continue }
 
                     let think = (delta["reasoning_content"] as? String) ?? (delta["reasoning"] as? String) ?? ""
@@ -602,7 +620,6 @@ import AudioToolbox
 
         do {
             let (bytes, resp) = try await session.bytes(for: req)
-            watchdog.tick()
             if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                 throw LambDaIssue.message("Home Mac Ollama returned HTTP \(http.statusCode).")
             }

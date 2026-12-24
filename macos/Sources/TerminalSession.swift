@@ -8,7 +8,7 @@ enum ANSIRenderer {
     static func render(_ raw: String) -> AttributedString {
         // Strip non-color CSI (cursor/erase), OSC (window title), and CR noise while preserving SGR color codes (\e[...m)
         let cleaned = raw
-            .replacingOccurrences(of: "\u{001B}\\][^\\u{0007}\\u{001B}]*(?:\\u{0007}|\\u{001B}\\\\)", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "\u{001B}\\][^\u{0007}\u{001B}]*(?:\u{0007}|\u{001B}\\\\)", with: "", options: .regularExpression)
             .replacingOccurrences(of: "\u{001B}\\[[0-9;?]*[A-Za-ln-z]", with: "", options: .regularExpression)
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "")
@@ -71,7 +71,11 @@ enum ANSIRenderer {
     }
 
     static func strip(_ raw: String) -> String {
-        raw.replacingOccurrences(of: "\u{001B}\\[[0-9;]*[A-Za-z]", with: "", options: .regularExpression)
+        raw
+            .replacingOccurrences(of: "\u{001B}\\][^\u{0007}\u{001B}]*(?:\u{0007}|\u{001B}\\\\)", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "\u{001B}\\[[0-9;?]*[A-Za-z]", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "")
     }
 }
 

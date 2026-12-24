@@ -69,25 +69,27 @@ struct InspectorPane: View {
     @State private var showAgentLogInActivity = false
 
     var body: some View {
-        VStack(spacing: 0) {
+        let artifactCount = desk.currentChatArtifacts.count
+        let activityCount = desk.currentChatAllToolActivities.count
+        return VStack(spacing: 0) {
             // Unified 44pt Codex Right-Pane Tab Strip — NEVER cuts off text at any width!
             HStack(spacing: 4) {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 3) {
                         tabButton(.browser, icon: "safari", badge: browserAttentionBadge, compact: false)
-                        tabButton(.output, icon: "doc.text", badge: desk.currentChatArtifacts.count, compact: false)
+                        tabButton(.output, icon: "doc.text", badge: artifactCount, compact: false)
                         tabButton(.changes, icon: "plusminus", badge: desk.gitChanges.count, compact: false)
                         tabButton(.files, icon: "folder", badge: desk.workspaceFiles.count, compact: false)
-                        tabButton(.terminal, icon: "terminal", badge: desk.currentChatAllToolActivities.count, compact: false)
+                        tabButton(.terminal, icon: "terminal", badge: activityCount, compact: false)
                         Spacer(minLength: 0)
                     }
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 3) {
                             tabButton(.browser, icon: "safari", badge: browserAttentionBadge, compact: true)
-                            tabButton(.output, icon: "doc.text", badge: desk.currentChatArtifacts.count, compact: true)
+                            tabButton(.output, icon: "doc.text", badge: artifactCount, compact: true)
                             tabButton(.changes, icon: "plusminus", badge: desk.gitChanges.count, compact: true)
                             tabButton(.files, icon: "folder", badge: desk.workspaceFiles.count, compact: true)
-                            tabButton(.terminal, icon: "terminal", badge: desk.currentChatAllToolActivities.count, compact: true)
+                            tabButton(.terminal, icon: "terminal", badge: activityCount, compact: true)
                         }
                     }
                 }
@@ -358,7 +360,7 @@ struct InspectorPane: View {
                                     desk.runCodeArtifact(id: art.id, code: code, language: language)
                                 } label: {
                                     if isRunningThis {
-                                        ProgressView().controlSize(.mini).frame(width: 42)
+                                        CalmSpinner(size: 11).frame(width: 42)
                                     } else {
                                         Label("Run", systemImage: "play.fill")
                                             .font(.system(size: 11.5))
@@ -1017,7 +1019,7 @@ struct InspectorPane: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 8) {
                             ForEach(activities.reversed()) { item in
                                 ToolActivityLogCard(activity: item)
                             }
@@ -1296,7 +1298,7 @@ struct ToolActivityLogCard: View {
     private var statusIcon: some View {
         switch activity.status {
         case .running:
-            ProgressView().controlSize(.mini)
+            CalmSpinner(size: 11)
         case .completed:
             Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).font(.caption)
         case .failed, .rejected:
@@ -1422,7 +1424,7 @@ struct StatefulTerminalPane: View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 10) {
                         if terminal.entries.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("Local Terminal")
@@ -1445,7 +1447,7 @@ struct StatefulTerminalPane: View {
                                         .textSelection(.enabled)
                                     Spacer()
                                     if entry.running {
-                                        ProgressView().controlSize(.mini)
+                                        CalmSpinner(size: 11)
                                     } else if let code = entry.exitCode {
                                         Text(code == 0 ? "0" : "exit \(code)")
                                             .font(.system(size: 10, weight: .bold, design: .monospaced))

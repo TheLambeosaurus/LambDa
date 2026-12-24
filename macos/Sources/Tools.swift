@@ -351,34 +351,53 @@ enum WorkspaceTools {
             path == rootPath || path.hasPrefix(rootPath + "/")
         }
 
-        // Explicitly inspect every path component for symlinks (including BROKEN symlinks where fileExists == false!)
-        var checkURL = candidate
-        var trailing: [String] = []
-        while true {
-            if let dest = try? fm.destinationOfSymbolicLink(atPath: checkURL.path) {
-                let targetURL: URL
-                if dest.hasPrefix("/") {
-                    targetURL = URL(fileURLWithPath: dest).standardizedFileURL
-                } else {
-                    targetURL = checkURL.deletingLastPathComponent().appendingPathComponent(dest).standardizedFileURL
+        // Iteratively resolve symlinks (including multi-hop chains and broken symlinks) up to 16 hops
+        var current = candidate
+        var hops = 0
+        while hops < 16 {
+            var checkURL = current
+            var trailing: [String] = []
+            var followedSymlink = false
+
+            while true {
+                if let dest = try? fm.destinationOfSymbolicLink(atPath: checkURL.path) {
+                    hops += 1
+                    var targetURL: URL
+                    if dest.hasPrefix("/") {
+                        targetURL = URL(fileURLWithPath: dest).standardizedFileURL
+                    } else {
+                        targetURL = checkURL.deletingLastPathComponent().appendingPathComponent(dest).standardizedFileURL
+                    }
+                    for comp in trailing { targetURL.appendPathComponent(comp) }
+                    current = targetURL.standardizedFileURL
+                    followedSymlink = true
+                    break
                 }
-                var fullResolved = targetURL.resolvingSymlinksInPath()
-                for comp in trailing { fullResolved.appendPathComponent(comp) }
-                fullResolved = fullResolved.standardizedFileURL
-                if !isInsideRoot(fullResolved.path) {
-                    throw ChatIssue.message("Access denied: symlink '\(rawPath)' resolves outside the selected workspace.")
-                }
-                return fullResolved
+                let parent = checkURL.deletingLastPathComponent()
+                if parent.path == checkURL.path || checkURL.path == rootPath { break }
+                trailing.insert(checkURL.lastPathComponent, at: 0)
+                checkURL = parent
             }
-            if fm.fileExists(atPath: checkURL.path) { break }
-            let parent = checkURL.deletingLastPathComponent()
-            if parent.path == checkURL.path { break }
-            trailing.insert(checkURL.lastPathComponent, at: 0)
-            checkURL = parent
+
+            if !followedSymlink {
+                break
+            }
+        }
+        if hops >= 16 {
+            throw ChatIssue.message("Access denied: symlink loop detected for '\(rawPath)'.")
         }
 
-        var resolved = checkURL.resolvingSymlinksInPath()
-        for comp in trailing {
+        // Resolve any existing canonical prefix (e.g. /var -> /private/var) while preserving non-existent trailing segments
+        var existingPrefix = current
+        var missingTail: [String] = []
+        while !fm.fileExists(atPath: existingPrefix.path) {
+            let parent = existingPrefix.deletingLastPathComponent()
+            if parent.path == existingPrefix.path { break }
+            missingTail.insert(existingPrefix.lastPathComponent, at: 0)
+            existingPrefix = parent
+        }
+        var resolved = existingPrefix.resolvingSymlinksInPath()
+        for comp in missingTail {
             resolved.appendPathComponent(comp)
         }
         resolved = resolved.standardizedFileURL
@@ -928,19 +947,59 @@ enum WorkspaceTools {
         return entries.sorted { $0.relativePath.localizedCaseInsensitiveCompare($1.relativePath) == .orderedAscending }
     }
 
+    private static func runGitDirect(_ args: [String], in root: URL, timeoutSeconds: Double = 4) async -> (output: String, exitCode: Int) {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+                proc.arguments = args
+                proc.currentDirectoryURL = root
+                let pipe = Pipe()
+                proc.standardOutput = pipe
+                proc.standardError = FileHandle.nullDevice
+
+                let group = DispatchGroup()
+                group.enter()
+                var collected = Data()
+                DispatchQueue.global(qos: .utility).async {
+                    collected = (try? pipe.fileHandleForReading.readToEnd()) ?? Data()
+                    group.leave()
+                }
+                do {
+                    try proc.run()
+                } catch {
+                    continuation.resume(returning: ("", -1))
+                    return
+                }
+                let sem = DispatchSemaphore(value: 0)
+                proc.terminationHandler = { _ in sem.signal() }
+                if sem.wait(timeout: .now() + timeoutSeconds) == .timedOut {
+                    proc.terminate()
+                    _ = sem.wait(timeout: .now() + 0.5)
+                    if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
+                    continuation.resume(returning: ("", 124))
+                    return
+                }
+                _ = group.wait(timeout: .now() + 1.0)
+                let text = String(data: collected, encoding: .utf8) ?? ""
+                continuation.resume(returning: (text, Int(proc.terminationStatus)))
+            }
+        }
+    }
+
     static func gitBranch(in root: URL) async -> String? {
-        let res = await runShellCommand("git rev-parse --abbrev-ref HEAD 2>/dev/null", in: root, timeoutSeconds: 3)
+        let res = await runGitDirect(["rev-parse", "--abbrev-ref", "HEAD"], in: root, timeoutSeconds: 3)
         guard res.exitCode == 0 else { return nil }
         let branch = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (branch.isEmpty || branch == "(no output)") ? nil : branch
+        return branch.isEmpty ? nil : branch
     }
 
     static func gitChanges(in root: URL) async -> [GitFileChange] {
-        let status = await runShellCommand("git status --porcelain=v1 -uall 2>/dev/null", in: root, timeoutSeconds: 5)
-        guard status.exitCode == 0, status.output != "(no output)" else { return [] }
+        let status = await runGitDirect(["status", "--porcelain=v1", "-uall"], in: root, timeoutSeconds: 4)
+        guard status.exitCode == 0 else { return [] }
         let lines = status.output.split(separator: "\n").map(String.init)
         var changes: [GitFileChange] = []
-        for line in lines.prefix(40) {
+        for line in lines.prefix(24) {
             guard line.count >= 4 else { continue }
             let code = String(line.prefix(2))
             var path = String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
@@ -963,9 +1022,11 @@ enum WorkspaceTools {
                     diffText = "(new binary or unreadable file)"
                 }
             } else {
-                let escaped = path.replacingOccurrences(of: "'", with: "'\\''")
-                let dRes = await runShellCommand("git diff HEAD -- '\(escaped)' 2>/dev/null || git diff -- '\(escaped)' 2>/dev/null", in: root, timeoutSeconds: 4)
-                diffText = dRes.output
+                var dRes = await runGitDirect(["diff", "HEAD", "--", path], in: root, timeoutSeconds: 3)
+                if dRes.exitCode != 0 || dRes.output.isEmpty {
+                    dRes = await runGitDirect(["diff", "--", path], in: root, timeoutSeconds: 3)
+                }
+                diffText = dRes.output.isEmpty ? "(no diff output)" : dRes.output
                 for dl in diffText.split(separator: "\n") {
                     if dl.hasPrefix("+") && !dl.hasPrefix("+++") { added += 1 }
                     else if dl.hasPrefix("-") && !dl.hasPrefix("---") { removed += 1 }

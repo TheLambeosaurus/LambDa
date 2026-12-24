@@ -78,22 +78,34 @@ struct IOSMarkdownView: View {
             let t = lines[i].trimmingCharacters(in: .whitespaces)
             if t.isEmpty { i += 1; continue }
 
-            if t.hasPrefix("```") {
+            if t.hasPrefix("```") || t.hasPrefix("~~~") {
+                let fence = t.hasPrefix("```") ? "```" : "~~~"
                 let lang = String(t.dropFirst(3)).trimmingCharacters(in: .whitespaces)
                 i += 1
                 var buf: [String] = []
                 while i < lines.count {
-                    if lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") { i += 1; break }
+                    if lines[i].trimmingCharacters(in: .whitespaces).hasPrefix(fence) { i += 1; break }
                     buf.append(lines[i]); i += 1
                 }
                 out.append(.code(lang, buf.joined(separator: "\n"), next()))
                 continue
             }
             if t == "---" || t == "***" || t == "___" { out.append(.divider(next())); i += 1; continue }
-            if t.hasPrefix("### ") { out.append(.heading(3, String(t.dropFirst(4)), next())); i += 1; continue }
-            if t.hasPrefix("## ") { out.append(.heading(2, String(t.dropFirst(3)), next())); i += 1; continue }
-            if t.hasPrefix("# ") { out.append(.heading(1, String(t.dropFirst(2)), next())); i += 1; continue }
-            if t.hasPrefix("> ") { out.append(.quote(String(t.dropFirst(2)), next())); i += 1; continue }
+            if let heading = parseHeading(t) { out.append(.heading(heading.level, heading.text, next())); i += 1; continue }
+            if t.hasPrefix(">") {
+                var qLines: [String] = []
+                while i < lines.count {
+                    let s = lines[i].trimmingCharacters(in: .whitespaces)
+                    if s.hasPrefix(">") {
+                        var body = String(s.dropFirst())
+                        if body.hasPrefix(" ") { body.removeFirst() }
+                        qLines.append(body)
+                        i += 1
+                    } else { break }
+                }
+                out.append(.quote(qLines.joined(separator: "\n"), next()))
+                continue
+            }
 
             if t.hasPrefix("- ") || t.hasPrefix("* ") || t.hasPrefix("• ") {
                 var items: [String] = []
@@ -125,7 +137,7 @@ struct IOSMarkdownView: View {
             var para: [String] = []
             while i < lines.count {
                 let s = lines[i].trimmingCharacters(in: .whitespaces)
-                if s.isEmpty || s.hasPrefix("```") || s == "---" || s == "***" || s.hasPrefix("# ") || s.hasPrefix("## ") || s.hasPrefix("### ") || s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("• ") || s.hasPrefix("> ") || parseOrderedItem(s) != nil {
+                if s.isEmpty || s.hasPrefix("```") || s.hasPrefix("~~~") || s == "---" || s == "***" || s == "___" || parseHeading(s) != nil || s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("• ") || s.hasPrefix(">") || parseOrderedItem(s) != nil {
                     break
                 }
                 para.append(lines[i]); i += 1
@@ -134,6 +146,17 @@ struct IOSMarkdownView: View {
             else { i += 1 }
         }
         return out
+    }
+
+    private func parseHeading(_ line: String) -> (level: Int, text: String)? {
+        var level = 0
+        for ch in line {
+            if ch == "#" { level += 1 } else { break }
+        }
+        guard level >= 1 && level <= 6 else { return nil }
+        let idx = line.index(line.startIndex, offsetBy: level)
+        guard idx < line.endIndex && line[idx] == " " else { return nil }
+        return (level, String(line[line.index(after: idx)...]).trimmingCharacters(in: .whitespaces))
     }
 
     private func parseOrderedItem(_ line: String) -> String? {

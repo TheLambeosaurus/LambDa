@@ -520,8 +520,8 @@ enum CloudClient {
             if role == "tool" {
                 let rawID = (msg["tool_call_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let callID = rawID.isEmpty ? "call_0" : rawID
-                // Skip orphaned tool outputs whose call_id was dropped during context trimming
-                if !knownToolCallIDs.isEmpty && !knownToolCallIDs.contains(callID) {
+                // Skip orphaned tool outputs whose matching assistant tool_call was dropped during context trimming
+                if !knownToolCallIDs.contains(callID) {
                     continue
                 }
                 let content = (msg["content"] as? String) ?? ""
@@ -651,7 +651,6 @@ enum CloudClient {
                 }
 
                 let (bytes, response) = try await session.bytes(for: req)
-                watchdog.tick()
 
                 if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                     var errBody = ""

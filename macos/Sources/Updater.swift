@@ -17,16 +17,30 @@ enum AppUpdater {
     }
 
     static func compareVersions(_ a: String, _ b: String) -> ComparisonResult {
-        let pa = a.trimmingCharacters(in: CharacterSet(charactersIn: "vV ")).split(separator: ".").compactMap { Int($0) }
-        let pb = b.trimmingCharacters(in: CharacterSet(charactersIn: "vV ")).split(separator: ".").compactMap { Int($0) }
-        let count = max(pa.count, pb.count)
+        func parse(_ raw: String) -> (nums: [Int], prerelease: String?) {
+            let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: "vV "))
+            let noBuild = trimmed.split(separator: "+", maxSplits: 1).first.map(String.init) ?? trimmed
+            let parts = noBuild.split(separator: "-", maxSplits: 1)
+            let nums = String(parts[0]).split(separator: ".").compactMap { Int($0) }
+            let pre = parts.count > 1 ? String(parts[1]).lowercased() : nil
+            return (nums, pre)
+        }
+        let pa = parse(a)
+        let pb = parse(b)
+        let count = max(pa.nums.count, pb.nums.count)
         for i in 0..<count {
-            let va = i < pa.count ? pa[i] : 0
-            let vb = i < pb.count ? pb[i] : 0
+            let va = i < pa.nums.count ? pa.nums[i] : 0
+            let vb = i < pb.nums.count ? pb.nums[i] : 0
             if va < vb { return .orderedAscending }
             if va > vb { return .orderedDescending }
         }
-        return .orderedSame
+        // Final release (nil prerelease) is strictly newer than any prerelease (e.g. 4.0-rc1 < 4.0)
+        switch (pa.prerelease, pb.prerelease) {
+        case (nil, nil): return .orderedSame
+        case (_?, nil): return .orderedAscending
+        case (nil, _?): return .orderedDescending
+        case (let x?, let y?): return x.compare(y, options: .numeric)
+        }
     }
 
     static func checkGitHubRelease(repo: String) async throws -> UpdateCheckResult {

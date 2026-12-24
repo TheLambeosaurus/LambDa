@@ -166,7 +166,7 @@ struct CompareArenaView: View {
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if slot.running {
-                    ProgressView().controlSize(.mini)
+                    CalmSpinner(size: 11)
                 } else if let tps = slot.tokensPerSecond {
                     Text(String(format: "%.1f tok/s", tps))
                         .font(.system(size: 10, design: .monospaced))

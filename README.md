@@ -26,7 +26,7 @@ Designed to serve both **everyday family use** (calm Everyday Mode, large readab
 cd macos
 ./package-dmg.sh
 ```
-Outputs `Dist/LambDa-4.0.dmg`, `Dist/LambDa-4.0.zip`, and installs `~/Applications/LambDa.app`.
+Outputs `Dist/LambDa-4.0.1.dmg`, `Dist/LambDa-4.0.1.zip`, and installs `~/Applications/LambDa.app`.
 
 ### iPhone / iPad
 Open `ios/LambDa.xcodeproj` in Xcode (see [`ios/Install on iPhone.md`](ios/Install%20on%20iPhone.md)).

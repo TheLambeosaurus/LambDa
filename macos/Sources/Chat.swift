@@ -2,23 +2,36 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
-// MARK: - Seamless Codex Full-Bleed Hidden Titlebar Window Configurator
+// MARK: - Seamless Codex Full-Bleed Hidden Titlebar Window Configurator (Configure ONCE per NSWindow — Never Mutate on updateNSView!)
+
+private final class CodexWindowHelperView: NSView {
+    private weak var configuredWindow: NSWindow?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window, configuredWindow !== window else { return }
+        configuredWindow = window
+        if window.titleVisibility != .hidden {
+            window.titleVisibility = .hidden
+        }
+        if !window.titlebarAppearsTransparent {
+            window.titlebarAppearsTransparent = true
+        }
+        if !window.styleMask.contains(.fullSizeContentView) {
+            window.styleMask.insert(.fullSizeContentView)
+        }
+        if window.isMovableByWindowBackground {
+            window.isMovableByWindowBackground = false
+        }
+    }
+}
 
 private struct CodexWindowConfigurator: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
-        let view = NSView(frame: .zero)
-        DispatchQueue.main.async { configure(view.window) }
-        return view
+        CodexWindowHelperView(frame: .zero)
     }
     func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async { configure(nsView.window) }
-    }
-    private func configure(_ window: NSWindow?) {
-        guard let window else { return }
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
-        window.styleMask.insert(.fullSizeContentView)
-        window.isMovableByWindowBackground = false
+        // Intentional no-op: mutating NSWindow.styleMask inside updateNSView causes an infinite SwiftUI transaction loop!
     }
 }
 
@@ -148,10 +161,7 @@ struct Main: View {
             NSApp.activate(ignoringOtherApps: true)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            Task {
-                await d.refreshModels()
-                await d.refreshWorkspaceState()
-            }
+            d.handleAppDidBecomeActive()
         }
     }
 
@@ -244,7 +254,7 @@ struct Main: View {
 
             // Project-Grouped & Chronological Threads List
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 2) {
                     ForEach(projectSidebarGroups) { group in
                         let isCollapsed = collapsedProjects.contains(group.id)
                         HStack(spacing: 5) {
@@ -319,7 +329,7 @@ struct Main: View {
                         .foregroundStyle(.primary)
                     Spacer()
                     if !d.pullingModels.isEmpty {
-                        ProgressView().controlSize(.mini)
+                        CalmSpinner(size: 11)
                     } else {
                         let tier = d.activePrivacyTier
                         let dotColor: Color = tier == .privateOnDevice ? .green : (tier == .cloudMayLog ? .orange : .blue)
@@ -433,7 +443,7 @@ struct Main: View {
                             .frame(width: 7, height: 7)
                             .help("Waiting for approval in this thread")
                     } else if d.isRunning(chatID: chat.id) {
-                        ProgressView().controlSize(.mini)
+                        CalmSpinner(size: 10)
                     } else {
                         Text(relativeTime(chat.updatedAt))
                             .font(.system(size: 10.5))
@@ -801,7 +811,7 @@ struct Main: View {
     private var chatTranscriptScrollView: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: 22) {
                     if let chat = d.activeChat {
                         if chat.messages.isEmpty && !d.running {
                             emptyChatState
@@ -824,11 +834,11 @@ struct Main: View {
                 .frame(maxWidth: 740, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
-            .onChange(of: d.draft.count / 80) {
-                withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo("bottom", anchor: .bottom) }
+            .onChange(of: d.draft.count / 160) {
+                proxy.scrollTo("bottom", anchor: .bottom)
             }
             .onChange(of: d.liveTools.count) {
-                withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                proxy.scrollTo("bottom", anchor: .bottom)
             }
             .onChange(of: d.running) {
                 proxy.scrollTo("bottom", anchor: .bottom)
@@ -1202,7 +1212,7 @@ struct Main: View {
     private var liveAssistantStreamView: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
+                CalmSpinner(size: 13)
                 Text(d.status.isEmpty ? "Working locally…" : d.status)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
@@ -1250,7 +1260,7 @@ struct Main: View {
             HStack(spacing: 7) {
                 if AgentBrowserController.toolNames.contains(tool.name) {
                     if tool.status == .running {
-                        ProgressView().controlSize(.mini)
+                        CalmSpinner(size: 11)
                     } else if tool.status == .pendingApproval {
                         Image(systemName: "person.badge.key.fill").foregroundStyle(.orange).font(.caption)
                     } else {
@@ -1260,7 +1270,7 @@ struct Main: View {
                     }
                 } else if tool.name == "web_search" || tool.name == "fetch_url" {
                     if tool.status == .running {
-                        ProgressView().controlSize(.mini)
+                        CalmSpinner(size: 11)
                     } else {
                         Image(systemName: tool.status == .completed ? "globe" : "exclamationmark.circle")
                             .foregroundStyle(tool.status == .completed ? Color.secondary : Color.orange)
@@ -1269,7 +1279,7 @@ struct Main: View {
                 } else {
                     switch tool.status {
                     case .running:
-                        ProgressView().controlSize(.mini)
+                        CalmSpinner(size: 11)
                     case .completed:
                         Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).font(.caption)
                     case .pendingApproval:
@@ -1947,7 +1957,7 @@ struct Main: View {
             }
         } label: {
             HStack(spacing: 6) {
-                if let b64 = att.resolvedImageBase64, let data = Data(base64Encoded: b64), let img = NSImage(data: data) {
+                if let img = AttachmentImageCache.shared.image(for: att) {
                     Image(nsImage: img)
                         .resizable()
                         .scaledToFill()

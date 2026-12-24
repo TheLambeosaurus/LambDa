@@ -19,7 +19,7 @@ public struct ThinkTagSplitter: Sendable {
                     outThink += String(pending[..<closeRange.lowerBound])
                     pending = String(pending[closeRange.upperBound...])
                     inThink = false
-                    while pending.hasPrefix("\n") || pending.hasPrefix("\r") {
+                    while let first = pending.first, first.isNewline {
                         pending.removeFirst()
                     }
                 } else {
@@ -39,7 +39,7 @@ public struct ThinkTagSplitter: Sendable {
                 } else if let orphanClose = pending.range(of: "</think>") {
                     outThink += String(pending[..<orphanClose.lowerBound])
                     pending = String(pending[orphanClose.upperBound...])
-                    while pending.hasPrefix("\n") || pending.hasPrefix("\r") {
+                    while let first = pending.first, first.isNewline {
                         pending.removeFirst()
                     }
                 } else {
@@ -77,8 +77,9 @@ public enum LogRedactor {
             #"ghp_[0-9A-Za-z]{16,}"#,
             #"csk-[0-9A-Za-z]{16,}"#,
             #"Bearer\s+[0-9A-Za-z._\-]{12,}"#,
+            #"Basic\s+[A-Za-z0-9+/=]{12,}"#,
             #"(?i)("(?:api_?key|token|password|secret|authorization)"\s*:\s*")[^"]*(")"#,
-            #"(?i)((?:key|token|password|secret)=)[^\s&"']+"#
+            #"(?i)((?:api_?key|key|token|password|secret)=)[^\s&"']+"#
         ]
         return raw.compactMap { try? NSRegularExpression(pattern: $0) }
     }()
@@ -88,9 +89,9 @@ public enum LogRedactor {
         var out = input
         for (idx, rx) in patterns.enumerated() {
             let range = NSRange(location: 0, length: (out as NSString).length)
-            if idx == 8 {
+            if idx == 9 {
                 out = rx.stringByReplacingMatches(in: out, range: range, withTemplate: "$1[REDACTED]$2")
-            } else if idx == 9 {
+            } else if idx == 10 {
                 out = rx.stringByReplacingMatches(in: out, range: range, withTemplate: "$1[REDACTED]")
             } else {
                 out = rx.stringByReplacingMatches(in: out, range: range, withTemplate: "[REDACTED]")
@@ -241,6 +242,31 @@ public enum ToolCallValidator {
             )
         }
 
+        // Validate integer-typed parameters when provided (reject non-numeric strings like "abc")
+        if let props = params["properties"] as? [String: [String: Any]] {
+            for (paramName, spec) in props {
+                guard (spec["type"] as? String) == "integer",
+                      let rawVal = arguments[paramName],
+                      !(rawVal is NSNull) else { continue }
+                let isValidInt: Bool
+                if rawVal is Int {
+                    isValidInt = true
+                } else if let d = rawVal as? Double {
+                    isValidInt = d.isFinite && d.rounded() == d
+                } else if let s = rawVal as? String {
+                    isValidInt = Int(s.trimmingCharacters(in: .whitespaces)) != nil
+                } else {
+                    isValidInt = false
+                }
+                if !isValidInt {
+                    return ValidationResult(
+                        isValid: false,
+                        errorMessage: "VALIDATION ERROR for `\(name)`: Parameter `\(paramName)` must be an integer, got '\(rawVal)'. Retry with a valid integer."
+                    )
+                }
+            }
+        }
+
         return ValidationResult(isValid: true)
     }
 }
@@ -279,6 +305,9 @@ public struct ToolLoopDetector: Sendable {
     ) -> String? {
         let sig = Self.canonicalSignature(name: name, arguments: arguments)
         history.append(Entry(signature: sig, failed: failed, stateHash: stateSignature))
+        if history.count > 64 {
+            history.removeFirst(history.count - 64)
+        }
 
         // 1. Exact same call failed 2 times in a row -> force pivot
         if history.count >= 2 {

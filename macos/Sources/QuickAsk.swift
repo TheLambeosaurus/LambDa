@@ -233,7 +233,7 @@ struct QuickAskView: View {
                     } else {
                         if running && answer.isEmpty {
                             HStack(spacing: 8) {
-                                ProgressView().controlSize(.small)
+                                CalmSpinner(size: 13)
                                 Text(thinking.isEmpty ? "Thinking…" : "Reasoning…")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)

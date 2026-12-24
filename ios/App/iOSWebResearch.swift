@@ -23,7 +23,17 @@ enum IOSWebResearch {
         var out: [URL] = []
         for m in regex.matches(in: text, range: range) {
             guard let r = Range(m.range, in: text) else { continue }
-            let clean = String(text[r]).trimmingCharacters(in: CharacterSet(charactersIn: ".,;!?)"))
+            var clean = String(text[r]).trimmingCharacters(in: CharacterSet(charactersIn: ".,;!?']"))
+            while clean.hasSuffix(")") {
+                let opens = clean.filter { $0 == "(" }.count
+                let closes = clean.filter { $0 == ")" }.count
+                if closes > opens {
+                    clean.removeLast()
+                    clean = clean.trimmingCharacters(in: CharacterSet(charactersIn: ".,;!?']"))
+                } else {
+                    break
+                }
+            }
             guard let url = URL(string: clean), isPublicHTTPS(url), !seen.contains(url.absoluteString) else { continue }
             seen.insert(url.absoluteString)
             out.append(url)
@@ -102,7 +112,7 @@ enum IOSWebResearch {
 
     // MARK: - Safe Network Helpers
 
-    private static func isPublicHTTPS(_ url: URL) -> Bool {
+    static func isPublicHTTPS(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "https",
               url.user == nil,
               url.port == nil || url.port == 443,
@@ -110,7 +120,13 @@ enum IOSWebResearch {
               host.contains(".") else { return false }
         let blockedSuffixes = [".local", ".internal", ".localhost", ".lan", ".home"]
         if blockedSuffixes.contains(where: { host.hasSuffix($0) }) { return false }
-        let blockedPrefixes = ["127.", "10.", "192.168.", "169.254.", "172.16.", "172.17.", "172.18.", "172.19.", "172.2", "172.30.", "172.31.", "0."]
+        let blockedPrefixes = [
+            "127.", "10.", "192.168.", "169.254.", "0.",
+            "172.16.", "172.17.", "172.18.", "172.19.",
+            "172.20.", "172.21.", "172.22.", "172.23.", "172.24.", "172.25.",
+            "172.26.", "172.27.", "172.28.", "172.29.", "172.30.", "172.31.",
+            "[::1]", "[fc", "[fd", "[fe80"
+        ]
         if blockedPrefixes.contains(where: { host.hasPrefix($0) }) || host == "localhost" { return false }
         return true
     }
@@ -280,10 +296,10 @@ enum IOSWebResearch {
         return clean.isEmpty ? nil : String(clean.prefix(120))
     }
 
-    private static func stripHTML(_ html: String) -> String {
+    static func stripHTML(_ html: String) -> String {
         var s = html
         for tag in ["script", "style", "nav", "footer", "noscript", "svg"] {
-            s = s.replacingOccurrences(of: "<\(tag)[^>]*>.*?</\(tag)>", with: " ", options: [.regularExpression, .caseInsensitive])
+            s = s.replacingOccurrences(of: "<\(tag)[^>]*>[\\s\\S]*?</\(tag)>", with: " ", options: [.regularExpression, .caseInsensitive])
         }
         s = s.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
         s = decodeHTMLEntities(s)

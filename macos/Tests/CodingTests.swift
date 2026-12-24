@@ -120,7 +120,7 @@ import AppKit
         await d.job?.value
         let agentReply = d.chats[0].messages.last?.content ?? ""
         let usedTools = !(d.chats[0].messages.last?.toolCalls?.isEmpty ?? true)
-        print("Gemma4 Agent reply:", agentReply.prefix(160))
+        print("Gemma4 Agent reply:", agentReply.prefix(160), "problem:", d.problem)
         check(usedTools && agentReply.contains("COBALT-99"), "live offline coding agent tool loop (gemma4:12b)")
 
         // 7. Verify newly installed offline coding/reasoning models end-to-end
@@ -136,7 +136,7 @@ import AppKit
             d.send()
             await d.job?.value
             let reply = d.chats[0].messages.last?.content ?? ""
-            print("\(modelTag) reply:", reply.prefix(120))
+            print("\(modelTag) reply:", reply.prefix(120), d.problem.isEmpty ? "" : "problem: \(d.problem)")
             check(!reply.isEmpty && !reply.contains("<think>") && !reply.contains("</think>") && reply.contains(expected), "offline model verified: \(modelTag)")
         }
 
@@ -702,6 +702,255 @@ import AppKit
             diag.contains("LambDa Diagnostic Report") && !diag.contains("AIzaSyD00112233445566778899AABBCCDD") && !diag.contains("sk-or-v1-deadbeef1234567890") && diag.contains("[REDACTED]"),
             "Diagnostic report & AppLogger automatically redact API keys and Bearer tokens"
         )
+
+        // 18. Deep Unit & Bug-Regression Suite (LambDa 4.0.1 Audit)
+        // 18a. Bug #1: Chained broken symlinks & symlink cycles must NEVER escape resolveSafePath
+        let chainOutside = FileManager.default.temporaryDirectory.appending(path: "lambda-chain-out-\(UUID().uuidString)/evil.txt")
+        let hop2 = secWS.appending(path: "hop2")
+        let hop1 = secWS.appending(path: "hop1")
+        let cycA = secWS.appending(path: "cycA")
+        let cycB = secWS.appending(path: "cycB")
+        try? FileManager.default.createSymbolicLink(at: hop2, withDestinationURL: chainOutside)
+        try? FileManager.default.createSymbolicLink(atPath: hop1.path, withDestinationPath: "hop2")
+        try? FileManager.default.createSymbolicLink(atPath: cycA.path, withDestinationPath: "cycB")
+        try? FileManager.default.createSymbolicLink(atPath: cycB.path, withDestinationPath: "cycA")
+        let chainedBlocked = (try? WorkspaceTools.resolveSafePath("hop1", root: secWS)) == nil
+        let cycleBlocked = (try? WorkspaceTools.resolveSafePath("cycA", root: secWS)) == nil
+        check(chainedBlocked && cycleBlocked, "resolveSafePath blocks chained broken symlinks and symlink loops cleanly")
+
+        // 18b. Bug #3: ANSIRenderer.strip strips OSC titles, private CSI (?25l, ?2004h), SGR & CR
+        let dirtyANSI = "\u{001B}]0;Window Title\u{0007}\u{001B}[?2004h\u{001B}[?25l\u{001B}[32mPASS\u{001B}[0m\r\nDone\r"
+        let strippedANSI = ANSIRenderer.strip(dirtyANSI)
+        check(strippedANSI == "PASS\nDone", "ANSIRenderer.strip removes OSC titles, private-mode CSI codes, SGR colors, and CR")
+
+        // 18c. Bug #4: WebResearch.extractHTTPSURLs preserves balanced Wikipedia parentheses inside prose parens
+        let wikiPrompt = "Check (see https://en.wikipedia.org/wiki/Swift_(programming_language)). Also https://example.com/test!"
+        let extractedWiki = WebResearch.extractHTTPSURLs(from: wikiPrompt)
+        check(
+            extractedWiki == ["https://en.wikipedia.org/wiki/Swift_(programming_language)", "https://example.com/test"],
+            "WebResearch.extractHTTPSURLs preserves balanced parentheses in Wikipedia URLs while stripping outer punctuation"
+        )
+
+        // 18d. Bug #5: SyntaxHighlighter keeps #, /*, and -- inside string literals string-colored (not gray comments)
+        let pyHex = "color = \"#ff0000\" # real py comment"
+        let pyHL = SyntaxHighlighter.highlight(pyHex, language: "python")
+        let pyQuoteColor = pyHL.range(of: "\"#ff0000\"").flatMap { pyHL[$0].appKit.foregroundColor }
+        let pyHashColor = pyHL.range(of: "#ff0000").flatMap { pyHL[$0].appKit.foregroundColor }
+        let pyCommentColor = pyHL.range(of: "real py comment").flatMap { pyHL[$0].appKit.foregroundColor }
+        check(pyQuoteColor != nil && pyQuoteColor == pyHashColor && pyHashColor != pyCommentColor, "SyntaxHighlighter keeps Python # inside strings string-colored while coloring real # comments")
+
+        let sqlStr = "SELECT 'keep -- literal' -- real sql comment"
+        let sqlHL = SyntaxHighlighter.highlight(sqlStr, language: "sql")
+        let sqlLitColor = sqlHL.range(of: "keep").flatMap { sqlHL[$0].appKit.foregroundColor }
+        let sqlDashColor = sqlHL.range(of: "-- literal").flatMap { sqlHL[$0].appKit.foregroundColor }
+        let sqlCommColor = sqlHL.range(of: "real sql comment").flatMap { sqlHL[$0].appKit.foregroundColor }
+        check(sqlLitColor != nil && sqlLitColor == sqlDashColor && sqlDashColor != sqlCommColor, "SyntaxHighlighter keeps SQL -- inside single-quoted string literals")
+
+        let blockInStr = "let g = \"a /* inside */ b\" /* real block */"
+        let swiftHL = SyntaxHighlighter.highlight(blockInStr, language: "swift")
+        let swStrColor = swiftHL.range(of: "\"a").flatMap { swiftHL[$0].appKit.foregroundColor }
+        let swInsideColor = swiftHL.range(of: "/* inside */").flatMap { swiftHL[$0].appKit.foregroundColor }
+        let swRealCommColor = swiftHL.range(of: "real block").flatMap { swiftHL[$0].appKit.foregroundColor }
+        check(swStrColor != nil && swStrColor == swInsideColor && swInsideColor != swRealCommColor, "SyntaxHighlighter keeps /* */ inside string literals string-colored")
+
+        // 18e. Bug #6: MarkdownParser H5/H6 headings, ___ paragraph termination, ~~~ fences & filename inference
+        let edgeMD = """
+        Intro line
+        ___
+        ##### Level Five
+        ###### Level Six
+        ~~~swift:Demo.swift
+        let x = 1
+        ~~~
+        ```python
+        # helper.py
+        print(42)
+        ```
+        """
+        let edgeBlocks = MarkdownParser.parse(edgeMD)
+        let hasH5 = edgeBlocks.contains { if case .heading(5, "Level Five", _) = $0 { return true }; return false }
+        let hasH6 = edgeBlocks.contains { if case .heading(6, "Level Six", _) = $0 { return true }; return false }
+        let hasDiv = edgeBlocks.contains { if case .divider = $0 { return true }; return false }
+        let extractedEdgeCodes = MarkdownParser.extractCodeBlocks(from: edgeMD)
+        check(
+            hasH5 && hasH6 && hasDiv && extractedEdgeCodes.count == 2 && extractedEdgeCodes[0].filename == "Demo.swift" && extractedEdgeCodes[1].filename == "helper.py",
+            "MarkdownParser handles H5/H6 headings, ___ dividers after paragraphs, ~~~ fences, and filename inference"
+        )
+
+        // 18f. Bug #7: SpeechReader.cleanForSpeech strips code blocks & markdown links cleanly
+        let speechClean = SpeechReader.cleanForSpeech("## Title\nSee [Swift Docs](https://swift.org/docs#intro_1) and:\n```swift\nlet a = 1\n```")
+        check(
+            speechClean.contains("Title") && speechClean.contains("Swift Docs") && !speechClean.contains("https://swift.org") && speechClean.contains("code snippet") && !speechClean.contains("let a = 1"),
+            "SpeechReader.cleanForSpeech replaces code blocks and keeps link text without reading raw URLs"
+        )
+
+        // 18g. Bug #8: AgentBrowser textFallback resolves Amazon opacity:0 aria-labelledby controls WITHOUT element_id
+        let amazonTextHTML = """
+        <!doctype html><html><head><title>Amazon Order</title></head><body>
+        <span class="a-button"><input class="a-button-input" type="submit" style="opacity:0;width:150px;height:32px;" aria-labelledby="lbl-ret" onclick="document.getElementById('res').innerText='TEXT_FALLBACK_OK'"><span id="lbl-ret">Return or replace items</span></span>
+        <div id="res">WAIT</div>
+        </body></html>
+        """
+        await testBrowser.loadHTMLForTesting(amazonTextHTML)
+        _ = await testBrowser.inspectCurrentPage()
+        let textFallbackClick = await testBrowser.clickElement(elementID: nil, textFallback: "Return or replace items", bypassApprovalForTests: true)
+        check(textFallbackClick.ok && textFallbackClick.output.contains("TEXT_FALLBACK_OK"), "AgentBrowser textFallback resolves Amazon aria-labelledby opacity:0 buttons cleanly")
+
+        // 18h. Bug #13: AppUpdater.compareVersions handles semver prereleases & build metadata accurately
+        check(
+            AppUpdater.compareVersions("4.0-rc1", "4.0") == .orderedAscending
+                && AppUpdater.compareVersions("4.0", "4.0-beta.2") == .orderedDescending
+                && AppUpdater.compareVersions("4.0-alpha", "4.0-beta") == .orderedAscending
+                && AppUpdater.compareVersions("v4.0+build21", "4.0.0") == .orderedSame
+                && AppUpdater.compareVersions("4.0.1", "4.0") == .orderedDescending,
+            "AppUpdater.compareVersions handles prerelease tags and build metadata per semver"
+        )
+
+        // 18i. UnifiedDiff edge cases: identical, pure add, pure delete, multi-hunk, and large-file guard
+        let noDiff = UnifiedDiff.compute(old: "a\nb", new: "a\nb", path: "f.txt")
+        let addDiff = UnifiedDiff.compute(old: "", new: "line1\nline2", path: "new.txt")
+        let delDiff = UnifiedDiff.compute(old: "line1\nline2", new: "", path: "old.txt")
+        let bigOld = (1...700).map { "old\($0)" }.joined(separator: "\n")
+        let bigNew = (1...700).map { "new\($0)" }.joined(separator: "\n")
+        let bigDiff = UnifiedDiff.compute(old: bigOld, new: bigNew, path: "huge.txt")
+        check(
+            noDiff.addedLines == 0 && noDiff.removedLines == 0
+                && addDiff.addedLines == 2 && addDiff.removedLines == 0
+                && delDiff.addedLines == 0 && delDiff.removedLines == 2
+                && bigDiff.unifiedDiff.contains("more lines"),
+            "UnifiedDiff handles identical, pure-add, pure-delete, and large-file O(N*M) guard cleanly"
+        )
+
+        // 18j. WorkspaceTools edge cases: edit_file ambiguous vs replace_all, read_file binary/slicing/OOB, write_file nested dirs + revert delete
+        let unitWS = FileManager.default.temporaryDirectory.appending(path: "lambda-unitws-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: unitWS, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: unitWS) }
+
+        try "dup\nkeep\ndup\nend\n".write(to: unitWS.appending(path: "dup.txt"), atomically: true, encoding: .utf8)
+        try Data([0x89, 0x50, 0x4E, 0x47, 0x00, 0x01]).write(to: unitWS.appending(path: "img.bin"))
+
+        let ambEdit = WorkspaceTools.prepareToolCall(id: "e1", name: "edit_file", arguments: ["path": "dup.txt", "old_text": "dup", "new_text": "one"], workspaceRoot: unitWS, autoApproveEdits: true)
+        let allEdit = WorkspaceTools.prepareToolCall(id: "e2", name: "edit_file", arguments: ["path": "dup.txt", "old_text": "dup", "new_text": "one", "replace_all": true], workspaceRoot: unitWS, autoApproveEdits: true)
+        check(ambEdit.activity.status == .failed && ambEdit.activity.output.contains("matched 2") && allEdit.pendingNewContent == "one\nkeep\none\nend\n", "edit_file rejects ambiguous snippets unless replace_all=true")
+
+        let binRead = WorkspaceTools.prepareToolCall(id: "r1", name: "read_file", arguments: ["path": "img.bin"], workspaceRoot: unitWS, autoApproveEdits: true)
+        let sliceRead = WorkspaceTools.prepareToolCall(id: "r2", name: "read_file", arguments: ["path": "dup.txt", "start_line": 2, "end_line": 3], workspaceRoot: unitWS, autoApproveEdits: true)
+        let oobRead = WorkspaceTools.prepareToolCall(id: "r3", name: "read_file", arguments: ["path": "dup.txt", "start_line": 99], workspaceRoot: unitWS, autoApproveEdits: true)
+        check(
+            binRead.activity.status == .failed && binRead.activity.output.contains("binary")
+                && sliceRead.activity.output.contains("keep") && !sliceRead.activity.output.contains("end")
+                && oobRead.activity.output.contains("has only"),
+            "read_file rejects binary files, honors line slices, and reports out-of-range start_line cleanly"
+        )
+
+        let nestedWrite = WorkspaceTools.prepareToolCall(id: "w1", name: "write_file", arguments: ["path": "nested/dir/hello.txt", "content": "hi\n"], workspaceRoot: unitWS, autoApproveEdits: true)
+        try WorkspaceTools.commitFileWrite(targetURL: nestedWrite.targetURL!, content: nestedWrite.pendingNewContent!)
+        let createdPath = unitWS.appending(path: "nested/dir/hello.txt").path
+        let existedBeforeRevert = FileManager.default.fileExists(atPath: createdPath)
+        try WorkspaceTools.revertFileEdit(activity: nestedWrite.activity, workspaceRoot: unitWS)
+        check(existedBeforeRevert && !FileManager.default.fileExists(atPath: createdPath), "write_file creates nested directories and revertFileEdit removes newly created files cleanly")
+
+        // 18k. Multi-language RepoMap indexing (Swift, Python, TypeScript, Rust, Go)
+        try "class PyService:\n    async def fetch_data(self):\n        pass\n".write(to: unitWS.appending(path: "svc.py"), atomically: true, encoding: .utf8)
+        try "export interface UserDTO {}\nexport async function loadUser() {}\n".write(to: unitWS.appending(path: "user.ts"), atomically: true, encoding: .utf8)
+        try "pub struct Engine {}\npub async fn start_engine() {}\n".write(to: unitWS.appending(path: "eng.rs"), atomically: true, encoding: .utf8)
+        try "type Server struct {}\nfunc (s *Server) HandleReq() {}\n".write(to: unitWS.appending(path: "srv.go"), atomically: true, encoding: .utf8)
+        let multiMap = RepoMap.build(in: unitWS)
+        check(
+            RepoMap.search(query: "fetch_data", in: multiMap).contains("svc.py:2")
+                && RepoMap.search(query: "UserDTO", in: multiMap).contains("user.ts:1")
+                && RepoMap.search(query: "start_engine", in: multiMap).contains("eng.rs:2")
+                && RepoMap.search(query: "HandleReq", in: multiMap).contains("srv.go:2")
+                && RepoMap.search(query: "   ", in: multiMap).contains("Empty symbol query"),
+            "RepoMap indexes Python, TypeScript, Rust, and Go symbols accurately"
+        )
+
+        // 18l. CloudClient.convertMessagesToOpenAI normalization: drops orphaned tool messages & avoids NSNull
+        let dirtyMsgs: [[String: Any]] = [
+            ["role": "system", "content": "sys"],
+            ["role": "tool", "tool_call_id": "orphan_1", "content": "should be dropped"],
+            ["role": "assistant", "content": "", "tool_calls": [["id": "", "function": ["name": "read_file", "arguments": ["path": "a.swift"]]]]],
+            ["role": "tool", "tool_call_id": "", "content": "file body"],
+            ["role": "user", "content": "describe", "images": ["QUJD"]]
+        ]
+        let normalizedOAI = CloudClient.convertMessagesToOpenAI(dirtyMsgs)
+        let hasOrphan = normalizedOAI.contains { ($0["tool_call_id"] as? String) == "orphan_1" }
+        let assistantNorm = normalizedOAI.first { ($0["role"] as? String) == "assistant" }
+        let toolNorm = normalizedOAI.first { ($0["role"] as? String) == "tool" }
+        let userParts = (normalizedOAI.last?["content"] as? [[String: Any]]) ?? []
+        check(
+            !hasOrphan
+                && (assistantNorm?["content"] as? String) == ""
+                && !((toolNorm?["tool_call_id"] as? String) ?? "").isEmpty
+                && userParts.count == 2,
+            "CloudClient.convertMessagesToOpenAI drops orphaned tool messages, normalizes tool_call_id, avoids NSNull, and encodes vision parts"
+        )
+
+        // 18m. Desk.buildBaseTranscript token budgeting & multibyte UTF-8 truncation + slash commands & fallback model
+        let dUnit = Desk()
+        let longEmoji = String(repeating: "🐑λ🚀", count: 400)
+        let histMsgs = [
+            Message(role: "user", content: String(repeating: "old turn ", count: 250)),
+            Message(role: "assistant", content: String(repeating: "old reply ", count: 250)),
+            Message(role: "user", content: longEmoji)
+        ]
+        let budgeted = dUnit.buildBaseTranscript(
+            messages: histMsgs, pages: [], modelName: "gemma4:12b", isFast: false,
+            persona: .codingAgent, customInstructions: "", workspaceRoot: nil,
+            useTools: true, allowWebTools: true, toolSchemas: AgentBrowserController.toolSchemas,
+            maxContextTokens: 2048, maxBytes: 1200
+        )
+        let latestContent = (budgeted.last?["content"] as? String) ?? ""
+        check(
+            budgeted.first?["role"] as? String == "system"
+                && budgeted.count == 2 // older turns pruned under tight budget, system + latest preserved
+                && latestContent.utf8.count <= 1200,
+            "Desk.buildBaseTranscript reserves system+schema budget, prunes older turns, and safely clamps multibyte UTF-8"
+        )
+
+        check(dUnit.nextFallbackModel()?.id != dUnit.selectedModel && dUnit.nextFallbackModel() != nil, "Desk.nextFallbackModel selects a distinct ready model for 1-click retry")
+        check(dUnit.tryHandleSlashCommand("/diff") && dUnit.inspectorTab == .changes, "Slash command /diff switches inspector tab to Diff")
+        check(!dUnit.tryHandleSlashCommand("/review") && dUnit.prompt.contains("git diff"), "Slash command /review expands into review prompt and falls through to send")
+
+        // 19. UI Responsiveness & Anti-Freeze Verification (v4.0.1)
+        // 19a. MarkdownRenderCache avoids re-parsing & NSDataDetector allocation storms during typing/scrolling
+        let heavyMD = (1...12).map { "### Section \($0)\n\nParagraph with **bold**, `code`, and https://example.com/page/\($0) plus [Docs](https://swift.org)." }.joined(separator: "\n\n")
+        _ = MarkdownAttributedBuilder.buildProse(from: MarkdownParser.parse(heavyMD))
+        let cacheStart = Date()
+        for _ in 0..<100 {
+            let blks = MarkdownParser.parse(heavyMD)
+            _ = MarkdownAttributedBuilder.buildProse(from: blks)
+        }
+        let cacheElapsed = Date().timeIntervalSince(cacheStart)
+        check(cacheElapsed < 0.25, "MarkdownRenderCache serves 100 repeated parses+builds in \(String(format: "%.3f", cacheElapsed))s (zero main-thread lag)")
+
+        // 19b. Desk.currentChatArtifacts caching & invalidation when a new code block message arrives
+        let dCache = Desk()
+        dCache.start()
+        dCache.chats[0].messages.append(Message(role: "assistant", content: "```swift\nlet first = 1\n```"))
+        let artCount1 = dCache.currentChatArtifacts.count
+        let artStart = Date()
+        for _ in 0..<200 { _ = dCache.currentChatArtifacts.count }
+        let artElapsed = Date().timeIntervalSince(artStart)
+        dCache.chats[0].messages.append(Message(role: "assistant", content: "```python\nprint(2)\n```"))
+        let artCount2 = dCache.currentChatArtifacts.count
+        check(artCount1 == 1 && artCount2 == 2 && artElapsed < 0.10, "Desk.currentChatArtifacts caches O(1) across redraws (\(String(format: "%.3f", artElapsed))s/200) and invalidates on new messages")
+
+        // 19c. AttachmentImageCache decodes & caches PNG image cleanly
+        let tinyPNG = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRX0AAAAASUVORK5CYII=")!
+        let imgRec = AttachmentRecord(name: "dot.png", imageBase64: tinyPNG.base64EncodedString())
+        let img1 = AttachmentImageCache.shared.image(for: imgRec)
+        let img2 = AttachmentImageCache.shared.image(for: imgRec)
+        check(img1 != nil && img1 === img2, "AttachmentImageCache decodes once and returns cached NSImage instance on subsequent redraws")
+
+        // 19d. Direct /usr/bin/git runner works cleanly without spawning login shells
+        let directGitWS = FileManager.default.temporaryDirectory.appending(path: "lambda-directgit-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directGitWS, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directGitWS) }
+        _ = await WorkspaceTools.runShellCommand("git init -b main && git config user.email t@t.com && git config user.name T && echo v1 > a.txt && git add a.txt && git commit -m init && echo v2 > a.txt", in: directGitWS)
+        let directBranch = await WorkspaceTools.gitBranch(in: directGitWS)
+        let directChanges = await WorkspaceTools.gitChanges(in: directGitWS)
+        check(directBranch == "main" && directChanges.count == 1 && directChanges[0].added == 1, "Direct /usr/bin/git runner reads gitBranch and gitChanges cleanly without login zsh overhead")
 
         print("CodingQA Total", count, "failures", errors)
         if errors > 0 { exit(1) }

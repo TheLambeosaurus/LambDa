@@ -1,5 +1,31 @@
 import Foundation
 import Security
+import AppKit
+
+// MARK: - In-Memory Image Cache (Prevents Repeated Disk Reads & JPEG Decodes on Main Thread)
+
+final class AttachmentImageCache: @unchecked Sendable {
+    static let shared = AttachmentImageCache()
+    private let cache = NSCache<NSString, NSImage>()
+
+    private init() {
+        cache.countLimit = 48
+    }
+
+    func image(for record: AttachmentRecord) -> NSImage? {
+        let key = (record.imageFilename ?? record.id.uuidString) as NSString
+        if let hit = cache.object(forKey: key) {
+            return hit
+        }
+        guard let b64 = record.resolvedImageBase64,
+              let data = Data(base64Encoded: b64),
+              let img = NSImage(data: data) else {
+            return nil
+        }
+        cache.setObject(img, forKey: key)
+        return img
+    }
+}
 
 // MARK: - Rotating Redacted Local Diagnostic Logger
 

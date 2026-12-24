@@ -525,7 +525,7 @@ struct ModelManagerSheet: View {
             Divider()
 
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 14) {
                     ForEach(CloudProviderID.allCases) { provider in
                         freeProviderCard(provider)
                     }
@@ -606,7 +606,7 @@ struct ModelManagerSheet: View {
                     Task { await desk.saveAndTestProviderKey(provider, key: draftKeys[provider] ?? "") }
                 } label: {
                     if isTesting {
-                        ProgressView().controlSize(.mini).frame(width: 72)
+                        CalmSpinner(size: 11).frame(width: 72)
                     } else {
                         Text(isConnected ? "Update" : "Connect")
                             .frame(minWidth: 64)
@@ -1024,7 +1024,7 @@ struct ModelManagerSheet: View {
                 Button {
                     Task { await desk.reloadMCPServers() }
                 } label: {
-                    if desk.mcpReloading { ProgressView().controlSize(.mini) }
+                    if desk.mcpReloading { CalmSpinner(size: 11) }
                     else { Label("Reload", systemImage: "arrow.clockwise") }
                 }
                 .buttonStyle(.bordered)

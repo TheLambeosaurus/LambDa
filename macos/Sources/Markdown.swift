@@ -1,6 +1,82 @@
 import SwiftUI
 import AppKit
 
+// MARK: - Pure SwiftUI Lightweight Spinner (Avoids macOS 26 AppKitProgressView/LazyVStack Layout Storms)
+
+struct CalmSpinner: View {
+    var size: CGFloat = 12
+    var lineWidth: CGFloat = 1.6
+    var tint: Color = .secondary
+    @State private var spinning = false
+
+    var body: some View {
+        Circle()
+            .trim(from: 0.08, to: 0.78)
+            .stroke(tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+            .frame(width: size, height: size)
+            .rotationEffect(.degrees(spinning ? 360 : 0))
+            .onAppear {
+                withAnimation(.linear(duration: 0.85).repeatForever(autoreverses: false)) {
+                    spinning = true
+                }
+            }
+            .accessibilityLabel("Loading")
+    }
+}
+
+// MARK: - Bounded Render Cache (Avoids Re-Parsing Markdown & Re-Allocating NSDataDetector on Every Keystroke)
+
+final class MarkdownRenderCache: @unchecked Sendable {
+    static let shared = MarkdownRenderCache()
+    private final class BlocksBox: NSObject {
+        let blocks: [MarkdownBlock]
+        init(_ blocks: [MarkdownBlock]) { self.blocks = blocks }
+    }
+    private let blockCache = NSCache<NSString, BlocksBox>()
+    private let proseCache = NSCache<NSString, NSAttributedString>()
+    private let userTextCache = NSCache<NSString, NSAttributedString>()
+    private let codeCache = NSCache<NSString, NSAttributedString>()
+
+    private init() {
+        blockCache.countLimit = 250
+        proseCache.countLimit = 250
+        userTextCache.countLimit = 250
+        codeCache.countLimit = 200
+    }
+
+    func blocks(for markdown: String, compute: () -> [MarkdownBlock]) -> [MarkdownBlock] {
+        let key = markdown as NSString
+        if let hit = blockCache.object(forKey: key) { return hit.blocks }
+        let parsed = compute()
+        blockCache.setObject(BlocksBox(parsed), forKey: key)
+        return parsed
+    }
+
+    func prose(forKey key: String, compute: () -> NSAttributedString) -> NSAttributedString {
+        let nsKey = key as NSString
+        if let hit = proseCache.object(forKey: nsKey) { return hit }
+        let built = compute()
+        proseCache.setObject(built, forKey: nsKey)
+        return built
+    }
+
+    func userText(forKey key: String, compute: () -> NSAttributedString) -> NSAttributedString {
+        let nsKey = key as NSString
+        if let hit = userTextCache.object(forKey: nsKey) { return hit }
+        let built = compute()
+        userTextCache.setObject(built, forKey: nsKey)
+        return built
+    }
+
+    func highlightedCode(forKey key: String, compute: () -> NSAttributedString) -> NSAttributedString {
+        let nsKey = key as NSString
+        if let hit = codeCache.object(forKey: nsKey) { return hit }
+        let built = compute()
+        codeCache.setObject(built, forKey: nsKey)
+        return built
+    }
+}
+
 // MARK: - Markdown Block AST & Code Artifact Extraction
 
 struct ExtractedCodeBlock: Hashable, Sendable {
@@ -40,6 +116,12 @@ enum MarkdownParser {
     }
 
     static func parse(_ markdown: String) -> [MarkdownBlock] {
+        MarkdownRenderCache.shared.blocks(for: markdown) {
+            parseUncached(markdown)
+        }
+    }
+
+    private static func parseUncached(_ markdown: String) -> [MarkdownBlock] {
         let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n")
             .split(separator: "\n", omittingEmptySubsequences: false)
             .map(String.init)
@@ -167,7 +249,7 @@ enum MarkdownParser {
                 let t = cur.trimmingCharacters(in: .whitespaces)
                 if t.isEmpty || t.hasPrefix("```") || t.hasPrefix("~~~") || t.hasPrefix(">")
                     || parseHeading(t) != nil || isUnorderedListItem(t) || parseOrderedListItem(t) != nil
-                    || t == "---" || t == "***"
+                    || t == "---" || t == "***" || t == "___"
                     || (t.contains("|") && i + 1 < lines.count && isTableSeparator(lines[i + 1])) {
                     break
                 }
@@ -218,7 +300,7 @@ enum MarkdownParser {
         for ch in line {
             if ch == "#" { level += 1 } else { break }
         }
-        guard level >= 1 && level <= 4 else { return nil }
+        guard level >= 1 && level <= 6 else { return nil }
         let idx = line.index(line.startIndex, offsetBy: level)
         guard idx < line.endIndex && line[idx] == " " else { return nil }
         return (level, String(line[line.index(after: idx)...]).trimmingCharacters(in: .whitespaces))
@@ -347,18 +429,19 @@ enum SyntaxHighlighter {
             }
         }
 
-        applyCompiled(doubleStrRegex, color: strColor, to: ns, range: fullRange)
-        if lang == "python" || lang == "javascript" || lang == "typescript" || lang == "bash" || lang == "sh" || lang == "sql" {
-            applyCompiled(singleStrRegex, color: strColor, to: ns, range: fullRange)
+        var stringRanges: [NSRange] = []
+        stringRanges.append(contentsOf: applyCompiledAndCollect(doubleStrRegex, color: strColor, to: ns, range: fullRange))
+        if lang == "python" || lang == "javascript" || lang == "typescript" || lang == "bash" || lang == "sh" || lang == "sql" || lang == "ruby" {
+            stringRanges.append(contentsOf: applyCompiledAndCollect(singleStrRegex, color: strColor, to: ns, range: fullRange))
         }
 
         if lang == "python" || lang == "bash" || lang == "sh" || lang == "zsh" || lang == "yaml" || lang == "toml" || lang == "ruby" {
-            applyCompiled(hashCommentRegex, color: commentColor, to: ns, range: fullRange)
+            applyCompiledOutside(hashCommentRegex, color: commentColor, to: ns, range: fullRange, excluded: stringRanges)
         } else if lang == "sql" {
-            applyCompiled(sqlCommentRegex, color: commentColor, to: ns, range: fullRange)
+            applyCompiledOutside(sqlCommentRegex, color: commentColor, to: ns, range: fullRange, excluded: stringRanges)
         } else {
-            applyCompiled(slashCommentRegex, color: commentColor, to: ns, range: fullRange)
-            applyCompiled(blockCommentRegex, color: commentColor, to: ns, range: fullRange)
+            applyCompiledOutside(slashCommentRegex, color: commentColor, to: ns, range: fullRange, excluded: stringRanges)
+            applyCompiledOutside(blockCommentRegex, color: commentColor, to: ns, range: fullRange, excluded: stringRanges)
         }
 
         return AttributedString(ns)
@@ -391,6 +474,28 @@ enum SyntaxHighlighter {
             ns.addAttribute(.foregroundColor, value: color, range: m.range)
         }
     }
+
+    private static func applyCompiledAndCollect(_ regex: NSRegularExpression?, color: NSColor, to ns: NSMutableAttributedString, range: NSRange) -> [NSRange] {
+        guard let regex else { return [] }
+        var ranges: [NSRange] = []
+        for m in regex.matches(in: ns.string, range: range) {
+            ns.addAttribute(.foregroundColor, value: color, range: m.range)
+            ranges.append(m.range)
+        }
+        return ranges
+    }
+
+    private static func applyCompiledOutside(_ regex: NSRegularExpression?, color: NSColor, to ns: NSMutableAttributedString, range: NSRange, excluded: [NSRange]) {
+        guard let regex else { return }
+        for m in regex.matches(in: ns.string, range: range) {
+            let insideString = excluded.contains { ex in
+                m.range.location >= ex.location && m.range.location < NSMaxRange(ex)
+            }
+            if !insideString {
+                ns.addAttribute(.foregroundColor, value: color, range: m.range)
+            }
+        }
+    }
 }
 
 // MARK: - Native AppKit Selectable Rich Text (Full Multi-Paragraph Drag-Select & Copy)
@@ -409,7 +514,26 @@ private enum MarkdownSegment: Identifiable {
 }
 
 enum MarkdownAttributedBuilder {
+    // Reuse a single NSDataDetector across the entire process instead of constructing one per paragraph per keystroke!
+    private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
     static func buildProse(from blocks: [MarkdownBlock]) -> NSAttributedString {
+        let cacheKey = blocks.map { block -> String in
+            switch block {
+            case .heading(let l, let t, _): return "h\(l):\(t)"
+            case .paragraph(let t, _): return "p:\(t)"
+            case .blockquote(let t, _): return "q:\(t)"
+            case .list(let o, let items, _): return "l\(o ? 1 : 0):\(items.joined(separator: "\u{001F}"))"
+            case .divider: return "div"
+            case .code, .table: return ""
+            }
+        }.joined(separator: "\u{001E}")
+        return MarkdownRenderCache.shared.prose(forKey: cacheKey) {
+            buildProseUncached(from: blocks)
+        }
+    }
+
+    private static func buildProseUncached(from blocks: [MarkdownBlock]) -> NSAttributedString {
         let result = NSMutableAttributedString()
         for (idx, block) in blocks.enumerated() {
             if idx > 0 {
@@ -486,26 +610,29 @@ enum MarkdownAttributedBuilder {
     }
 
     static func buildPlainUserText(_ text: String, fontSize: CGFloat = 14.5) -> NSAttributedString {
-        let para = NSMutableParagraphStyle()
-        para.lineSpacing = 3.5
-        let ns = NSMutableAttributedString(string: text, attributes: [
-            .font: NSFont.systemFont(ofSize: fontSize, weight: .regular),
-            .foregroundColor: NSColor.labelColor,
-            .paragraphStyle: para
-        ])
-        if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
-            let full = NSRange(location: 0, length: (text as NSString).length)
-            for match in detector.matches(in: text, range: full) {
-                if let url = match.url, url.scheme == "http" || url.scheme == "https" {
-                    ns.addAttributes([
-                        .link: url,
-                        .foregroundColor: NSColor.linkColor,
-                        .underlineStyle: NSUnderlineStyle.single.rawValue
-                    ], range: match.range)
+        let key = "\(Int(fontSize * 10)):\(text)"
+        return MarkdownRenderCache.shared.userText(forKey: key) {
+            let para = NSMutableParagraphStyle()
+            para.lineSpacing = 3.5
+            let ns = NSMutableAttributedString(string: text, attributes: [
+                .font: NSFont.systemFont(ofSize: fontSize, weight: .regular),
+                .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: para
+            ])
+            if let detector = linkDetector {
+                let full = NSRange(location: 0, length: (text as NSString).length)
+                for match in detector.matches(in: text, range: full) {
+                    if let url = match.url, url.scheme == "http" || url.scheme == "https" {
+                        ns.addAttributes([
+                            .link: url,
+                            .foregroundColor: NSColor.linkColor,
+                            .underlineStyle: NSUnderlineStyle.single.rawValue
+                        ], range: match.range)
+                    }
                 }
             }
+            return ns
         }
-        return ns
     }
 
     static func renderInline(
@@ -565,7 +692,7 @@ enum MarkdownAttributedBuilder {
         }
 
         // Also linkify bare https:// URLs that weren't wrapped in markdown link syntax
-        if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
+        if let detector = linkDetector {
             let str = out.string
             let full = NSRange(location: 0, length: (str as NSString).length)
             for match in detector.matches(in: str, range: full) {
@@ -594,9 +721,8 @@ final class SelectableNSTextView: NSTextView {
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         if wrapsToBounds, newSize.width > 10, let tc = textContainer {
-            if abs(tc.containerSize.width - newSize.width) > 0.5 {
+            if abs(tc.containerSize.width - newSize.width) > 1.0 {
                 tc.containerSize = NSSize(width: newSize.width, height: CGFloat.greatestFiniteMagnitude)
-                layoutManager?.ensureLayout(for: tc)
             }
         }
     }
@@ -651,6 +777,8 @@ struct SelectableRichTextView: NSViewRepresentable {
             let prevSelection = tv.selectedRange()
             tv.textStorage?.setAttributedString(attributedText)
             context.coordinator.lastSignature = signature
+            context.coordinator.cachedMeasureWidth = -1
+            context.coordinator.cachedSize = nil
             if prevSelection.length > 0 && NSMaxRange(prevSelection) <= (tv.textStorage?.length ?? 0) {
                 tv.setSelectedRange(prevSelection)
             }
@@ -659,6 +787,13 @@ struct SelectableRichTextView: NSViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: SelectableNSTextView, context: Context) -> CGSize? {
         guard let tc = nsView.textContainer, let lm = nsView.layoutManager else { return nil }
+        let proposedW = proposal.width ?? -1
+        if let cached = context.coordinator.cachedSize,
+           context.coordinator.cachedSignature == signature,
+           abs(context.coordinator.cachedMeasureWidth - proposedW) < 0.5 {
+            return cached
+        }
+        let computed: CGSize
         if wrapsLines {
             let maxW = max(60, proposal.width ?? 420)
             tc.containerSize = NSSize(width: maxW, height: CGFloat.greatestFiniteMagnitude)
@@ -670,18 +805,25 @@ struct SelectableRichTextView: NSViewRepresentable {
                 lm.ensureLayout(for: tc)
             }
             let finalRect = lm.usedRect(for: tc)
-            return CGSize(width: finalW, height: max(18, ceil(finalRect.height) + 2))
+            computed = CGSize(width: finalW, height: max(18, ceil(finalRect.height) + 2))
         } else {
             tc.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
             lm.ensureLayout(for: tc)
             let rect = lm.usedRect(for: tc)
             let minW = proposal.width ?? 0
-            return CGSize(width: max(minW, ceil(rect.width) + 4), height: max(18, ceil(rect.height) + 2))
+            computed = CGSize(width: max(minW, ceil(rect.width) + 4), height: max(18, ceil(rect.height) + 2))
         }
+        context.coordinator.cachedSignature = signature
+        context.coordinator.cachedMeasureWidth = proposedW
+        context.coordinator.cachedSize = computed
+        return computed
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var lastSignature: Int = 0
+        var cachedSignature: Int = 0
+        var cachedMeasureWidth: CGFloat = -1
+        var cachedSize: CGSize? = nil
         var onOpenLink: ((URL) -> Void)?
 
         init(onOpenLink: ((URL) -> Void)?) {
@@ -819,13 +961,16 @@ struct CodeBlockCard: View {
     @State private var copied = false
 
     private var highlightedNS: NSAttributedString {
-        let highlighted = NSMutableAttributedString(SyntaxHighlighter.highlight(code, language: language))
-        let para = NSMutableParagraphStyle()
-        para.lineSpacing = 3
-        let full = NSRange(location: 0, length: highlighted.length)
-        highlighted.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular), range: full)
-        highlighted.addAttribute(.paragraphStyle, value: para, range: full)
-        return highlighted
+        let key = "\(language):\(code)"
+        return MarkdownRenderCache.shared.highlightedCode(forKey: key) {
+            let highlighted = NSMutableAttributedString(SyntaxHighlighter.highlight(code, language: language))
+            let para = NSMutableParagraphStyle()
+            para.lineSpacing = 3
+            let full = NSRange(location: 0, length: highlighted.length)
+            highlighted.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular), range: full)
+            highlighted.addAttribute(.paragraphStyle, value: para, range: full)
+            return highlighted
+        }
     }
 
     var body: some View {

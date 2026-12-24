@@ -62,6 +62,7 @@ final class MCPStdioSession: @unchecked Sendable {
     private var nextID: Int = 1
     private var readBuffer = Data()
     private let lock = NSLock()
+    private let stderrLock = NSLock()
 
     init(config: MCPServerConfig) {
         self.config = config
@@ -104,8 +105,10 @@ final class MCPStdioSession: @unchecked Sendable {
                 return
             }
             if let s = String(data: chunk, encoding: .utf8), let self {
+                self.stderrLock.lock()
                 let updated = (self.recentStderr + s)
                 self.recentStderr = updated.count > 2000 ? String(updated.suffix(2000)) : updated
+                self.stderrLock.unlock()
             }
         }
 
@@ -119,7 +122,7 @@ final class MCPStdioSession: @unchecked Sendable {
         let initResp = try sendRequest(method: "initialize", params: [
             "protocolVersion": "2024-11-05",
             "capabilities": [:],
-            "clientInfo": ["name": "LambDa", "version": "3.0"]
+            "clientInfo": ["name": "LambDa", "version": AppUpdater.currentVersion]
         ], timeout: 10)
         if let err = initResp["error"] as? [String: Any], let msg = err["message"] as? String {
             throw ChatIssue.message("MCP initialize error: \(msg)")
@@ -186,7 +189,9 @@ final class MCPStdioSession: @unchecked Sendable {
         stderrHandle?.readabilityHandler = nil
         try? stderrHandle?.close()
         stderrHandle = nil
+        stderrLock.lock()
         recentStderr = ""
+        stderrLock.unlock()
         try? stdinHandle?.close()
         stdinHandle = nil
         stdoutHandle = nil
@@ -209,6 +214,8 @@ final class MCPStdioSession: @unchecked Sendable {
     }
 
     private func sendNotification(method: String, params: [String: Any]) throws {
+        lock.lock()
+        defer { lock.unlock() }
         let payload: [String: Any] = ["jsonrpc": "2.0", "method": method, "params": params]
         let data = try JSONSerialization.data(withJSONObject: payload)
         var line = data
@@ -326,12 +333,14 @@ enum MCPConfigStore {
 }
 
 final class MCPHub: @unchecked Sendable {
+    private let hubLock = NSLock()
     private var sessions: [String: MCPStdioSession] = [:]
     private(set) var tools: [MCPToolDescriptor] = []
     private(set) var statuses: [MCPServerStatus] = []
 
     func reload(configs: [MCPServerConfig]) -> (tools: [MCPToolDescriptor], statuses: [MCPServerStatus]) {
         disconnectAll()
+        var newSessions: [String: MCPStdioSession] = [:]
         var discoveredTools: [MCPToolDescriptor] = []
         var serverStatuses: [MCPServerStatus] = []
 
@@ -339,7 +348,7 @@ final class MCPHub: @unchecked Sendable {
             let session = MCPStdioSession(config: cfg)
             do {
                 let serverTools = try session.connect()
-                sessions[cfg.name] = session
+                newSessions[cfg.name] = session
                 discoveredTools.append(contentsOf: serverTools)
                 serverStatuses.append(MCPServerStatus(name: cfg.name, connected: true, toolCount: serverTools.count, error: nil))
             } catch {
@@ -347,27 +356,38 @@ final class MCPHub: @unchecked Sendable {
                 serverStatuses.append(MCPServerStatus(name: cfg.name, connected: false, toolCount: 0, error: error.localizedDescription))
             }
         }
+        hubLock.lock()
+        self.sessions = newSessions
         self.tools = discoveredTools
         self.statuses = serverStatuses
+        hubLock.unlock()
         return (discoveredTools, serverStatuses)
     }
 
     func toolDescriptor(forNamespaced name: String) -> MCPToolDescriptor? {
-        tools.first { $0.namespacedName == name }
+        hubLock.lock()
+        defer { hubLock.unlock() }
+        return tools.first { $0.namespacedName == name }
     }
 
     func invoke(namespacedName: String, arguments: [String: Any]) throws -> String {
-        guard let desc = toolDescriptor(forNamespaced: namespacedName),
-              let session = sessions[desc.serverName] else {
+        hubLock.lock()
+        let desc = tools.first { $0.namespacedName == namespacedName }
+        let session = desc.flatMap { sessions[$0.serverName] }
+        hubLock.unlock()
+        guard let desc, let session else {
             throw ChatIssue.message("MCP tool '\(namespacedName)' is not connected.")
         }
         return try session.callTool(name: desc.toolName, arguments: arguments)
     }
 
     func disconnectAll() {
-        for s in sessions.values { s.disconnect() }
+        hubLock.lock()
+        let oldSessions = Array(sessions.values)
         sessions.removeAll()
         tools = []
         statuses = []
+        hubLock.unlock()
+        for s in oldSessions { s.disconnect() }
     }
 }

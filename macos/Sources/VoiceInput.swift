@@ -146,6 +146,15 @@ import Speech
         synth.delegate = self
     }
 
+    nonisolated static func cleanForSpeech(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: "```[\\s\\S]*?```", with: " code snippet ", options: .regularExpression)
+            .replacingOccurrences(of: "\\[([^\\]]+)\\]\\([^\\)]+\\)", with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: "[#*`_~>]", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     func toggle(messageID: UUID, text: String) {
         if speakingMessageID == messageID {
             stop()
@@ -153,11 +162,7 @@ import Speech
         }
         stop()
         // Strip markdown syntax so reading aloud sounds natural and pleasant
-        let clean = text
-            .replacingOccurrences(of: "```[\\s\\S]*?```", with: " code snippet ", options: .regularExpression)
-            .replacingOccurrences(of: "[#*`_~>]", with: "", options: .regularExpression)
-            .replacingOccurrences(of: "\\[([^\\]]+)\\]\\([^\\)]+\\)", with: "$1", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let clean = Self.cleanForSpeech(text)
         guard !clean.isEmpty else { return }
 
         let utterance = AVSpeechUtterance(string: String(clean.prefix(6000)))
