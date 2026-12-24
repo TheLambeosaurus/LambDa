@@ -7,7 +7,45 @@ enum LambDaIssue: LocalizedError, Sendable {
     }
 }
 
+enum IOSPrivacyTier: String, Codable, Equatable, Sendable {
+    case privateOnDevice
+    case privateHomeWiFi
+    case cloudNoTraining
+    case cloudMayLog
+
+    var isPrivate: Bool {
+        self == .privateOnDevice || self == .privateHomeWiFi
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .privateOnDevice: return "Private · On-Device"
+        case .privateHomeWiFi: return "Private · Home Wi-Fi"
+        case .cloudNoTraining: return "Free Cloud · No Training"
+        case .cloudMayLog: return "Free Cloud · May Log"
+        }
+    }
+
+    var compactBadge: String {
+        switch self {
+        case .privateOnDevice: return "Private"
+        case .privateHomeWiFi: return "Home Wi-Fi"
+        case .cloudNoTraining: return "No Train"
+        case .cloudMayLog: return "May Log"
+        }
+    }
+
+    var systemIcon: String {
+        switch self {
+        case .privateOnDevice, .privateHomeWiFi: return "lock.shield.fill"
+        case .cloudNoTraining: return "cloud.fill"
+        case .cloudMayLog: return "exclamationmark.icloud.fill"
+        }
+    }
+}
+
 enum IOSProviderID: String, Codable, CaseIterable, Identifiable, Sendable {
+    case appleOnDevice = "apple"
     case gemini
     case openrouter
     case groq
@@ -17,10 +55,41 @@ enum IOSProviderID: String, Codable, CaseIterable, Identifiable, Sendable {
     case ollama
 
     var id: String { rawValue }
-    var isCloud: Bool { self != .ollama }
+    var isCloud: Bool { self != .ollama && self != .appleOnDevice }
+
+    var privacyTier: IOSPrivacyTier {
+        switch self {
+        case .appleOnDevice: return .privateOnDevice
+        case .ollama: return .privateHomeWiFi
+        case .groq, .cerebras: return .cloudNoTraining
+        case .gemini, .openrouter, .github, .mistral: return .cloudMayLog
+        }
+    }
+
+    var privacyNote: String {
+        switch self {
+        case .appleOnDevice:
+            return "Runs 100% inside your iPhone hardware sandbox. Nothing leaves your device."
+        case .ollama:
+            return "Runs privately on your own Mac over home Wi-Fi — never sent to outside servers."
+        case .gemini:
+            return "Google AI Studio free tier may log & train on prompts. Avoid sharing private medical or financial info."
+        case .openrouter:
+            return "OpenRouter :free models require prompt-logging consent with upstream providers."
+        case .groq:
+            return "Groq API policy: no training on API prompts (still processed on cloud servers)."
+        case .github:
+            return "GitHub Models free preview may retain telemetry/prompts under GitHub terms."
+        case .cerebras:
+            return "Cerebras API policy: no training on API prompts (still processed on cloud servers)."
+        case .mistral:
+            return "Mistral free tier allows Mistral to train on prompts. Avoid private personal details."
+        }
+    }
 
     var displayName: String {
         switch self {
+        case .appleOnDevice: return "Apple On-Device"
         case .gemini: return "Google Gemini (Free)"
         case .openrouter: return "OpenRouter Free"
         case .groq: return "Groq (Free)"
@@ -33,6 +102,7 @@ enum IOSProviderID: String, Codable, CaseIterable, Identifiable, Sendable {
 
     var shortName: String {
         switch self {
+        case .appleOnDevice: return "On-Device"
         case .gemini: return "Gemini"
         case .openrouter: return "OpenRouter"
         case .groq: return "Groq"
@@ -45,6 +115,7 @@ enum IOSProviderID: String, Codable, CaseIterable, Identifiable, Sendable {
 
     var friendlySubtitle: String {
         switch self {
+        case .appleOnDevice: return "100% private built-in Apple Intelligence — works even in Airplane Mode"
         case .gemini: return "Best for everyday chat, photos, recipes & coding — 100% free tier"
         case .openrouter: return "Auto-discovers live $0.00 frontier models (Gemma 4, Nemotron, GLM)"
         case .groq: return "Super fast replies with Llama 3.3 70B & Qwen 3"
@@ -57,6 +128,7 @@ enum IOSProviderID: String, Codable, CaseIterable, Identifiable, Sendable {
 
     var chatEndpoint: String {
         switch self {
+        case .appleOnDevice: return ""
         case .gemini: return "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
         case .openrouter: return "https://openrouter.ai/api/v1/chat/completions"
         case .groq: return "https://api.groq.com/openai/v1/chat/completions"
@@ -69,6 +141,7 @@ enum IOSProviderID: String, Codable, CaseIterable, Identifiable, Sendable {
 
     var keyURL: URL? {
         switch self {
+        case .appleOnDevice: return nil
         case .gemini: return URL(string: "https://aistudio.google.com/apikey")
         case .openrouter: return URL(string: "https://openrouter.ai/keys")
         case .groq: return URL(string: "https://console.groq.com/keys")
@@ -81,6 +154,7 @@ enum IOSProviderID: String, Codable, CaseIterable, Identifiable, Sendable {
 
     var keyPlaceholder: String {
         switch self {
+        case .appleOnDevice: return ""
         case .gemini: return "AIza…"
         case .openrouter: return "sk-or-v1-…"
         case .groq: return "gsk_…"
@@ -93,6 +167,8 @@ enum IOSProviderID: String, Codable, CaseIterable, Identifiable, Sendable {
 
     var defaultModels: [IOSModelOption] {
         switch self {
+        case .appleOnDevice:
+            return [IOSModelOption.appleOnDevice]
         case .gemini:
             return [
                 IOSModelOption(provider: .gemini, modelID: "gemini-2.5-flash", displayName: "Gemini 2.5 Flash", supportsVision: true, supportsThinking: true),
@@ -139,6 +215,14 @@ struct IOSModelOption: Identifiable, Hashable, Codable, Sendable {
     var supportsVision: Bool
     var supportsThinking: Bool
     var id: String { "\(provider.rawValue):\(modelID)" }
+
+    static let appleOnDevice = IOSModelOption(
+        provider: .appleOnDevice,
+        modelID: "on-device",
+        displayName: "Apple On-Device",
+        supportsVision: false,
+        supportsThinking: false
+    )
 }
 
 struct IOSMessage: Identifiable, Codable, Sendable {

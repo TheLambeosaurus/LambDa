@@ -102,7 +102,7 @@ struct CompareArenaView: View {
             let offline = all.filter { !$0.isCloud }
             let online = all.filter { $0.isCloud }
             if !offline.isEmpty {
-                Section("Offline · Local") {
+                Section("Private · On-Device") {
                     ForEach(offline, id: \.id) { item in
                         Button {
                             selection.wrappedValue = item.id
@@ -114,13 +114,14 @@ struct CompareArenaView: View {
                 }
             }
             if !online.isEmpty {
-                Section("Free Online") {
+                Section("Free Online · Cloud") {
                     ForEach(online, id: \.id) { item in
+                        let badge = desk.privacyTier(forModelID: item.id).compactBadge
                         Button {
                             selection.wrappedValue = item.id
                         } label: {
                             if item.id == selection.wrappedValue { Image(systemName: "checkmark") }
-                            Text(item.label)
+                            Text("\(item.label) [\(badge)]")
                         }
                     }
                 }

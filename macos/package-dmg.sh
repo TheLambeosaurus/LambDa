@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION="3.1"
+VERSION="3.2"
 DIST_DIR="$(cd .. && pwd)/Dist"
 STAGE_DIR="$(mktemp -d)"
 DMG_RW="$STAGE_DIR/LambDa-rw.dmg"
@@ -34,11 +34,12 @@ if [ -f "Assets/DMGBackground.png" ]; then
 fi
 
 cat >"$CONTENT_DIR/How to Install.txt" <<'EOF'
-LambDa 3.1 — Friendly Everyday & Pro Coding AI for macOS (and iPhone!)
-======================================================================
+LambDa 3.2 — Private On-Device & Free Online AI for macOS (and iPhone!)
+=======================================================================
 
 REQUIREMENTS
 - macOS 14.0 (Sonoma) or newer (Apple Silicon or Intel Mac)
+- Built-in Apple On-Device Intelligence: Apple Silicon + macOS 26+
 
 STEP 1 — INSTALL THE APP
 Drag "LambDa.app" onto the "Applications" folder icon.
@@ -51,18 +52,22 @@ macOS may show a one-time notice on first open:
      System Settings -> Privacy & Security -> scroll down -> click "Open Anyway".
   (Or run in Terminal:  xattr -cr "/Applications/LambDa.app" )
 
-STEP 3 — CHOOSE FREE ONLINE OR 100% OFFLINE AI (Cmd+M)
+STEP 3 — PICK PRIVATE ON-DEVICE OR FREE ONLINE AI (Cmd+M)
 
-Option A — Free Online AI (30 seconds, no big downloads, no credit card):
-  Open LambDa -> press Cmd+M -> switch to "Free Online" and connect:
-  - Google Gemini (AI Studio): Gemini 2.5 Flash & Pro (great for everyday & photos!)
-  - OpenRouter Free: Live auto-updated $0.00 frontier models
-  - Groq, GitHub Models, Cerebras & Mistral Free
+Option A — Built-In Apple On-Device (100% Private · Zero Downloads):
+  On Apple Silicon Macs running macOS 26+ with Apple Intelligence enabled,
+  pick "Apple On-Device" for a hardware-sandboxed private AI with zero
+  downloads, zero API keys, and zero cloud logging.
 
-Option B — 100% Offline On-Device AI (Ollama):
+Option B — 100% Private Offline Ollama Models (macOS 14+):
   Click "1-Click Install Ollama" right inside LambDa (or install from
-  https://ollama.com/download), then press Cmd+M -> "Offline (Local)" to download
-  models that run privately on your Mac with zero internet.
+  https://ollama.com/download), then press Cmd+M -> "Offline (Local)" to
+  download local coding & everyday models (Gemma 4, Qwen 3.5, DeepSeek R1).
+
+Option C — Free Online Cloud AI (30 seconds, no credit card):
+  Press Cmd+M -> "Free Online" for Gemini, OpenRouter Free, Groq, GitHub
+  Models, Cerebras & Mistral. Clear Privacy Badges show which free tiers
+  may log prompts (amber) vs API no-training (blue) vs Private On-Device (green).
 
 TIP FOR FAMILY & EVERYDAY USE
 Switch the top toggle to "Everyday" for a clean, calm chat experience with

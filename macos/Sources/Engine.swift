@@ -341,6 +341,7 @@ struct CompareSlot: Identifiable, Sendable {
     @Published var attachments: [FileInput] = []
 
     // Model management state
+    @Published var appleOnDeviceAvailability: AppleOnDeviceAvailability = AppleOnDeviceEngine.checkAvailability()
     @Published var installedModels: [InstalledModel] = []
     @Published var runningModels: [RunningModel] = []
     @Published var ollamaOnline: Bool = false
@@ -475,8 +476,38 @@ struct CompareSlot: Identifiable, Sendable {
         CloudModel.parseSelectionID(settings.selectedModel)
     }
 
+    var isUsingAppleOnDevice: Bool {
+        settings.selectedModel == AppleOnDeviceEngine.modelID
+    }
+
     var isUsingCloudModel: Bool {
         activeCloudSelection != nil
+    }
+
+    var activePrivacyTier: PrivacyTier {
+        privacyTier(forModelID: settings.selectedModel)
+    }
+
+    func privacyTier(forModelID id: String) -> PrivacyTier {
+        if let sel = CloudModel.parseSelectionID(id) {
+            return sel.provider.privacyTier
+        }
+        return .privateOnDevice
+    }
+
+    var hasAnyPrivateModel: Bool {
+        appleOnDeviceAvailability.isAvailable || (ollamaOnline && !installedModels.isEmpty)
+    }
+
+    func switchToBestPrivateModel() {
+        if ollamaOnline, let firstLocal = installedModels.first {
+            selectedModel = firstLocal.name
+        } else if appleOnDeviceAvailability.isAvailable {
+            selectedModel = AppleOnDeviceEngine.modelID
+        } else {
+            modelManagerTab = .offline
+            showModelManager = true
+        }
     }
 
     var activeCloudModel: CloudModel? {
@@ -505,10 +536,11 @@ struct CompareSlot: Identifiable, Sendable {
     }
 
     var hasAnyReadyModel: Bool {
-        (ollamaOnline && !installedModels.isEmpty) || !configuredCloudModels.isEmpty
+        hasAnyPrivateModel || !configuredCloudModels.isEmpty
     }
 
     var activeModelCapabilities: Set<String> {
+        if isUsingAppleOnDevice { return ["completion"] }
         if let cm = activeCloudModel { return cm.capabilities }
         return activeInstalledModel?.capabilities ?? OllamaClient.inferCapabilities(for: settings.selectedModel)
     }
@@ -518,6 +550,7 @@ struct CompareSlot: Identifiable, Sendable {
     var activeModelSupportsThinking: Bool { activeModelCapabilities.contains("thinking") }
 
     var activeModelDisplayName: String {
+        if isUsingAppleOnDevice { return AppleOnDeviceEngine.displayName }
         if let cm = activeCloudModel { return cm.displayName }
         if let m = activeInstalledModel { return m.displayName }
         if let c = CatalogModel.all.first(where: { $0.tag == settings.selectedModel }) { return c.displayName }
@@ -525,6 +558,7 @@ struct CompareSlot: Identifiable, Sendable {
     }
 
     var maxSingleFileBytes: Int {
+        if isUsingAppleOnDevice { return 6_000 }
         if isUsingCloudModel { return 80_000 }
         if settings.contextLength <= 8192 { return 15_000 }
         if settings.contextLength <= 16384 { return 40_000 }
@@ -532,6 +566,7 @@ struct CompareSlot: Identifiable, Sendable {
     }
 
     var maxPromptBytes: Int {
+        if isUsingAppleOnDevice { return 8_500 }
         if isUsingCloudModel { return 120_000 }
         if fast { return 8500 }
         if settings.contextLength <= 8192 { return 17_500 }
@@ -622,6 +657,7 @@ struct CompareSlot: Identifiable, Sendable {
     // MARK: - Model Management
 
     func refreshModels() async {
+        appleOnDeviceAvailability = AppleOnDeviceEngine.checkAvailability()
         ollamaInstalledLocally = OllamaClient.detectOllamaInstallation() != nil
         let targetURL: String
         if let discovered = await OllamaClient.discoverLocalEndpoint(preferred: settings.ollamaBaseURL) {
@@ -638,18 +674,28 @@ struct CompareSlot: Identifiable, Sendable {
             ollamaOnline = true
             ollamaCheckedOnce = true
             runningModels = await OllamaClient.listRunning(baseURL: targetURL)
-            if !isUsingCloudModel && !models.isEmpty && !models.contains(where: { $0.name == settings.selectedModel }) {
-                settings.selectedModel = models[0].name
-            } else if !isUsingCloudModel && models.isEmpty, let firstCloud = configuredCloudModels.first {
-                settings.selectedModel = firstCloud.id
+            if !isUsingCloudModel && !isUsingAppleOnDevice {
+                if !models.isEmpty && !models.contains(where: { $0.name == settings.selectedModel }) {
+                    settings.selectedModel = models[0].name
+                } else if models.isEmpty {
+                    if appleOnDeviceAvailability.isAvailable {
+                        settings.selectedModel = AppleOnDeviceEngine.modelID
+                    } else if let firstCloud = configuredCloudModels.first {
+                        settings.selectedModel = firstCloud.id
+                    }
+                }
             }
         } catch {
             installedModels = []
             ollamaOnline = false
             ollamaCheckedOnce = true
             runningModels = []
-            if !isUsingCloudModel, let firstCloud = configuredCloudModels.first {
-                settings.selectedModel = firstCloud.id
+            if !isUsingCloudModel && !isUsingAppleOnDevice {
+                if appleOnDeviceAvailability.isAvailable {
+                    settings.selectedModel = AppleOnDeviceEngine.modelID
+                } else if let firstCloud = configuredCloudModels.first {
+                    settings.selectedModel = firstCloud.id
+                }
             }
         }
     }
@@ -690,6 +736,8 @@ struct CompareSlot: Identifiable, Sendable {
         if activeCloudSelection?.provider == provider {
             if let local = installedModels.first {
                 selectedModel = local.name
+            } else if appleOnDeviceAvailability.isAvailable {
+                selectedModel = AppleOnDeviceEngine.modelID
             } else if let otherCloud = configuredCloudModels.first {
                 selectedModel = otherCloud.id
             }
@@ -1232,6 +1280,7 @@ struct CompareSlot: Identifiable, Sendable {
         let older = Array(chat.messages.dropLast(keepTail))
         let recent = Array(chat.messages.suffix(keepTail))
         let modelTag = settings.selectedModel
+        let useAppleOnDevice = isUsingAppleOnDevice
         let cloudSel = activeCloudSelection
         let apiKey = cloudSel.flatMap { providerKeys[$0.provider] } ?? ""
         let baseURL = settings.ollamaBaseURL
@@ -1255,7 +1304,12 @@ struct CompareSlot: Identifiable, Sendable {
             }
             do {
                 let res: TurnResult
-                if let cloudSel {
+                if useAppleOnDevice {
+                    res = try await AppleOnDeviceEngine.streamTurn(
+                        messages: messages, maxTokens: 900, temperature: 0.2,
+                        onContent: { _ in }
+                    )
+                } else if let cloudSel {
                     res = try await CloudClient.streamTurn(
                         provider: cloudSel.provider, modelID: cloudSel.modelID, apiKey: apiKey,
                         messages: messages, tools: nil, maxTokens: 1200, temperature: 0.2,
@@ -1305,9 +1359,13 @@ struct CompareSlot: Identifiable, Sendable {
     // MARK: - Side-by-Side Model Comparison / Arena
 
     func allSelectableModels() -> [(id: String, label: String, isCloud: Bool)] {
-        var list: [(id: String, label: String, isCloud: Bool)] = installedModels.map {
-            ($0.name, $0.displayName, false)
+        var list: [(id: String, label: String, isCloud: Bool)] = []
+        if appleOnDeviceAvailability.isAvailable {
+            list.append((AppleOnDeviceEngine.modelID, "Apple On-Device · Private", false))
         }
+        list.append(contentsOf: installedModels.map {
+            ($0.name, $0.displayName, false)
+        })
         for cm in configuredCloudModels {
             list.append((cm.id, "\(cm.displayName) · \(cm.provider.shortName)", true))
         }
@@ -1315,6 +1373,9 @@ struct CompareSlot: Identifiable, Sendable {
     }
 
     func displayName(forModelID id: String) -> String {
+        if id == AppleOnDeviceEngine.modelID {
+            return AppleOnDeviceEngine.displayName
+        }
         if let sel = CloudModel.parseSelectionID(id) {
             if let cm = (cloudCatalogByProvider[sel.provider] ?? sel.provider.defaultModels).first(where: { $0.modelID == sel.modelID }) {
                 return "\(cm.displayName) · \(sel.provider.shortName)"
@@ -1375,20 +1436,30 @@ struct CompareSlot: Identifiable, Sendable {
         compareSlotA = CompareSlot(modelTag: modelA, displayName: nameA, running: true)
         compareSlotB = CompareSlot(modelTag: modelB, displayName: nameB, running: true)
 
-        let aIsCloud = CloudModel.parseSelectionID(modelA) != nil
-        let bIsCloud = CloudModel.parseSelectionID(modelB) != nil
+        let aIsLocalOllama = CloudModel.parseSelectionID(modelA) == nil && modelA != AppleOnDeviceEngine.modelID
+        let bIsLocalOllama = CloudModel.parseSelectionID(modelB) == nil && modelB != AppleOnDeviceEngine.modelID
 
         @Sendable func runOne(modelTag: String, isSlotA: Bool) async {
+            let isApple = (modelTag == AppleOnDeviceEngine.modelID)
             let cloudSel = CloudModel.parseSelectionID(modelTag)
             let apiKey = await MainActor.run { cloudSel.flatMap { self.providerKeys[$0.provider] } ?? "" }
             let caps = await MainActor.run {
+                if isApple { return Set<String>(["completion"]) }
                 if let cm = self.configuredCloudModels.first(where: { $0.id == modelTag }) { return cm.capabilities }
                 if let im = self.installedModels.first(where: { $0.name == modelTag }) { return im.capabilities }
                 return OllamaClient.inferCapabilities(for: modelTag)
             }
             do {
                 let res: TurnResult
-                if let cloudSel {
+                if isApple {
+                    res = try await AppleOnDeviceEngine.streamTurn(
+                        messages: msgs, maxTokens: 1400, temperature: temp,
+                        onContent: { chunk in
+                            if isSlotA { self.compareSlotA.content += chunk }
+                            else { self.compareSlotB.content += chunk }
+                        }
+                    )
+                } else if let cloudSel {
                     res = try await CloudClient.streamTurn(
                         provider: cloudSel.provider, modelID: cloudSel.modelID, apiKey: apiKey,
                         messages: msgs, tools: nil, maxTokens: 3072, temperature: temp,
@@ -1449,14 +1520,14 @@ struct CompareSlot: Identifiable, Sendable {
                 compareRunning = false
                 compareJob = nil
             }
-            if !aIsCloud && !bIsCloud {
+            if aIsLocalOllama && bIsLocalOllama {
                 // Sequential for two local Ollama models to avoid thrashing single-slot VRAM
                 await runOne(modelTag: modelA, isSlotA: true)
                 if !Task.isCancelled {
                     await runOne(modelTag: modelB, isSlotA: false)
                 }
             } else {
-                // Parallel when at least one model runs in the cloud!
+                // Parallel when at least one model runs in Apple On-Device or Cloud!
                 await withTaskGroup(of: Void.self) { group in
                     group.addTask { await runOne(modelTag: modelA, isSlotA: true) }
                     group.addTask { await runOne(modelTag: modelB, isSlotA: false) }
@@ -1717,6 +1788,7 @@ struct CompareSlot: Identifiable, Sendable {
         save()
 
         let modelName = settings.selectedModel
+        let useAppleOnDevice = isUsingAppleOnDevice
         let cloudSel = activeCloudSelection
         let cloudAPIKey = cloudSel.flatMap { providerKeys[$0.provider] } ?? ""
         let modelCaps = activeModelCapabilities
@@ -1731,17 +1803,17 @@ struct CompareSlot: Identifiable, Sendable {
             return schemas
         }()
         let isEveryday = settings.experienceMode == .everyday
-        let useTools = !online && !isEveryday && settings.codingMode == .agent && !combinedToolSchemas.isEmpty && modelCaps.contains("tools")
+        let useTools = !online && !isEveryday && !useAppleOnDevice && settings.codingMode == .agent && !combinedToolSchemas.isEmpty && modelCaps.contains("tools")
         let baseURL = settings.ollamaBaseURL
         let persona = isEveryday ? AssistantPersona.everyday : settings.persona
         let customInstructions = settings.customInstructions
         let ctxLen = isFast ? min(settings.contextLength, 4096) : settings.contextLength
-        let maxOut = cloudSel != nil ? max(settings.maxTokens, 4096) : (useReason ? max(settings.maxTokens, 3072) : max(settings.maxTokens, 2048))
+        let maxOut = useAppleOnDevice ? min(settings.maxTokens, 1600) : (cloudSel != nil ? max(settings.maxTokens, 4096) : (useReason ? max(settings.maxTokens, 3072) : max(settings.maxTokens, 2048)))
         let temp = (online && isFast) ? 0.05 : settings.temperature.value
         let displayLabel = activeModelDisplayName
 
         // Acquire Atlas coordination lease only for local Ollama inference
-        if cloudSel == nil {
+        if cloudSel == nil && !useAppleOnDevice {
             try? Data().write(to: lease, options: .atomic)
             heartbeat = Task {
                 while !Task.isCancelled {
@@ -1753,9 +1825,11 @@ struct CompareSlot: Identifiable, Sendable {
 
         status = online
             ? (finalPrompt.contains("://") ? "Reading websites…" : "Searching the web…")
-            : (cloudSel != nil
-                ? (useTools ? "Analyzing workspace with \(displayLabel)…" : "Streaming from \(cloudSel!.provider.shortName)…")
-                : (useTools ? "Analyzing workspace with \(displayLabel)…" : "Running \(displayLabel) offline…"))
+            : (useAppleOnDevice
+                ? "Running Apple On-Device privately…"
+                : (cloudSel != nil
+                    ? (useTools ? "Analyzing workspace with \(displayLabel)…" : "Streaming from \(cloudSel!.provider.shortName)…")
+                    : (useTools ? "Analyzing workspace with \(displayLabel)…" : "Running \(displayLabel) offline…")))
         if online { web = false }
 
         let runStart = Date()
@@ -1784,7 +1858,7 @@ struct CompareSlot: Identifiable, Sendable {
                         sources: pages.isEmpty ? nil : pages.map { $0.source },
                         thinking: cleanedThink.isEmpty ? nil : cleanedThink,
                         toolCalls: liveTools.isEmpty ? nil : liveTools,
-                        modelName: cloudSel != nil ? "\(displayLabel) · \(cloudSel!.provider.shortName)" : modelName,
+                        modelName: useAppleOnDevice ? "Apple On-Device" : (cloudSel != nil ? "\(displayLabel) · \(cloudSel!.provider.shortName)" : modelName),
                         createdAt: Date(),
                         tokenCount: finalTokenCount,
                         tokensPerSecond: finalTPS,
@@ -1843,7 +1917,22 @@ struct CompareSlot: Identifiable, Sendable {
                     try Task.checkCancellation()
 
                     let turnResult: TurnResult
-                    if let cloudSel {
+                    if useAppleOnDevice {
+                        turnResult = try await AppleOnDeviceEngine.streamTurn(
+                            messages: transcript,
+                            maxTokens: maxOut,
+                            temperature: temp,
+                            onContent: { chunk in
+                                self.draft += chunk
+                                if chunk.contains("```") {
+                                    let liveBlocks = MarkdownParser.extractCodeBlocks(from: self.draft)
+                                    if !liveBlocks.isEmpty {
+                                        self.selectedArtifactID = "live-code-\(liveBlocks.count - 1)"
+                                    }
+                                }
+                            }
+                        )
+                    } else if let cloudSel {
                         turnResult = try await CloudClient.streamTurn(
                             provider: cloudSel.provider,
                             modelID: cloudSel.modelID,
@@ -2124,7 +2213,7 @@ struct CompareSlot: Identifiable, Sendable {
         } else if isFast && workspaceRoot == nil {
             sysPrompt = "You are LambDa, a fast offline coding and everyday assistant running locally on macOS. Today is \(today). Respond directly, accurately, and concisely with clean Markdown."
         } else {
-            sysPrompt = persona.systemGuidance + " Today is \(today)." + (isUsingCloudModel ? "" : " You are running 100% offline locally on this Mac with no internet access.")
+            sysPrompt = persona.systemGuidance + " Today is \(today)." + (isUsingAppleOnDevice ? " You are running 100% privately inside Apple's on-device hardware sandbox on this Mac." : (isUsingCloudModel ? "" : " You are running 100% offline locally on this Mac with no internet access."))
         }
 
         if let root = workspaceRoot {

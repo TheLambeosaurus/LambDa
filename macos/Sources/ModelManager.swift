@@ -28,9 +28,10 @@ struct ModelManagerSheet: View {
                         .font(.title3.bold())
                     HStack(spacing: 8) {
                         Circle()
-                            .fill(desk.ollamaOnline ? Color.green : Color.orange)
+                            .fill((desk.ollamaOnline || desk.appleOnDeviceAvailability.isAvailable) ? Color.green : Color.orange)
                             .frame(width: 7, height: 7)
-                        Text(desk.ollamaOnline ? "\(desk.installedModels.count) offline" : "Ollama offline")
+                        let privateCount = desk.installedModels.count + (desk.appleOnDeviceAvailability.isAvailable ? 1 : 0)
+                        Text(privateCount > 0 ? "\(privateCount) private on-device" : "No local models ready")
                         Text("·")
                         Text("\(desk.configuredCloudModels.count) free online")
                             .foregroundStyle(desk.configuredCloudModels.isEmpty ? Color.secondary : Color.blue)
@@ -161,14 +162,23 @@ struct ModelManagerSheet: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
+                    // Featured Built-In Hardware Sandbox: Apple On-Device Intelligence
+                    appleOnDeviceCard
+
+                    Divider()
+
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text("Installed on This Mac (\(desk.installedModels.count))")
-                                .font(.headline)
+                            HStack(spacing: 6) {
+                                Image(systemName: "lock.shield.fill")
+                                    .foregroundStyle(.green)
+                                Text("Installed Offline Ollama Models (\(desk.installedModels.count))")
+                                    .font(.headline)
+                            }
                             Spacer()
-                            Text("Runs offline with zero internet")
+                            Text("Private · On-Device · Zero internet")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.green)
                         }
 
                         if desk.installedModels.isEmpty {
@@ -262,25 +272,32 @@ struct ModelManagerSheet: View {
 
     private var freeOnlineModelsView: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Image(systemName: "checkmark.seal.fill")
-                    .foregroundStyle(.blue)
-                Text("Official 100% Free Tiers — no credit card needed. Paste a free API key once (stored locally with 0600 permissions) to unlock frontier online models with full local workspace coding tools.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button {
-                    Task { await desk.refreshOpenRouterFreeCatalog() }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.icloud.fill")
+                        .foregroundStyle(.orange)
+                    Text("Official $0 Free Cloud Tiers — keys stay on your Mac (0600 permissions), but prompts are sent to each provider's servers. Use Offline / Apple On-Device for private medical, financial, or personal info.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        Task { await desk.refreshOpenRouterFreeCatalog() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Refresh live OpenRouter free models")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Refresh live OpenRouter free models")
+                HStack(spacing: 10) {
+                    privacyLegendPill(icon: "lock.shield.fill", text: "Private · On-Device (Offline tab)", color: .green)
+                    privacyLegendPill(icon: "cloud.fill", text: "Free Cloud · No Training (Groq, Cerebras)", color: .blue)
+                    privacyLegendPill(icon: "exclamationmark.icloud.fill", text: "Free Cloud · May Log (Gemini, OpenRouter, Mistral, GitHub)", color: .orange)
+                }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 9)
-            .background(Color.blue.opacity(0.06))
+            .background(Color.orange.opacity(0.06))
 
             Divider()
 
@@ -305,34 +322,44 @@ struct ModelManagerSheet: View {
             set: { draftKeys[provider] = $0 }
         )
 
+        let tier = provider.privacyTier
+        let tierColor: Color = tier == .cloudMayLog ? .orange : .blue
+
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 7) {
                         Text(provider.displayName)
                             .font(.system(size: 14.5, weight: .semibold))
+                        HStack(spacing: 4) {
+                            Image(systemName: tier.systemIcon)
+                                .font(.system(size: 9.5))
+                            Text(tier.shortLabel)
+                        }
+                        .font(.system(size: 10, weight: .semibold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(tierColor.opacity(0.14), in: Capsule())
+                        .foregroundStyle(tierColor)
+
                         if isConnected {
                             HStack(spacing: 4) {
                                 Circle().fill(.green).frame(width: 6, height: 6)
-                                Text("Connected · \(models.count) free models")
+                                Text("Connected · \(models.count)")
                             }
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(.system(size: 10, weight: .semibold))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
                             .background(Color.green.opacity(0.14), in: Capsule())
                             .foregroundStyle(.green)
-                        } else {
-                            Text("Free Tier")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(Color.blue.opacity(0.14), in: Capsule())
-                                .foregroundStyle(.blue)
                         }
                     }
                     Text(provider.tagline)
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
+                    Text(provider.privacyNote)
+                        .font(.system(size: 11))
+                        .foregroundStyle(tier == .cloudMayLog ? Color.orange : Color.secondary)
                 }
                 Spacer()
                 Link(destination: provider.keyPageURL) {
@@ -445,7 +472,94 @@ struct ModelManagerSheet: View {
         )
     }
 
-    // MARK: - Local Model Rows & Helpers
+    // MARK: - Apple On-Device Hardware Sandbox Card & Local Model Rows
+
+    private var appleOnDeviceCard: some View {
+        let avail = desk.appleOnDeviceAvailability
+        let isActive = desk.isUsingAppleOnDevice
+        let badgeColor: Color = avail.isAvailable ? .green : (avail.canOpenSystemSettings ? .orange : .secondary)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "lock.shield.fill")
+                    .font(.title2)
+                    .foregroundStyle(.green)
+                    .frame(width: 34, height: 34)
+                    .background(Color.green.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 7) {
+                        Text("Apple On-Device Intelligence")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text("Private · Hardware Sandbox")
+                            .font(.system(size: 10, weight: .semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.green.opacity(0.15), in: Capsule())
+                            .foregroundStyle(.green)
+                        Text(avail.shortBadge)
+                            .font(.system(size: 10, weight: .semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(badgeColor.opacity(0.14), in: Capsule())
+                            .foregroundStyle(badgeColor)
+                    }
+                    Text(avail.detailMessage)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        capPill("Zero Downloads", color: .green)
+                        capPill("Zero API Keys", color: .teal)
+                        capPill("Zero Cloud Logging", color: .green)
+                        capPill("Everyday & Quick Chat", color: .secondary)
+                    }
+                }
+
+                Spacer()
+
+                if isActive {
+                    Label("Active", systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.green)
+                } else if avail.isAvailable {
+                    Button("Use On-Device") {
+                        desk.selectedModel = AppleOnDeviceEngine.modelID
+                        dismiss()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
+                    .controlSize(.small)
+                } else if avail.canOpenSystemSettings {
+                    Button("Enable in Settings") {
+                        AppleOnDeviceEngine.openAppleIntelligenceSettings()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+                    .controlSize(.small)
+                }
+            }
+        }
+        .padding(12)
+        .background(
+            isActive ? Color.green.opacity(0.10) : Color.green.opacity(0.045),
+            in: RoundedRectangle(cornerRadius: 11)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 11)
+                .stroke(isActive ? Color.green.opacity(0.50) : Color.green.opacity(0.24), lineWidth: 1)
+        )
+    }
+
+    private func privacyLegendPill(icon: String, text: String, color: Color) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon).font(.system(size: 9.5))
+            Text(text).font(.system(size: 10, weight: .medium))
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(color.opacity(0.13), in: Capsule())
+        .foregroundStyle(color)
+    }
 
     private func installedModelRow(_ model: InstalledModel) -> some View {
         let isActive = desk.selectedModel == model.name

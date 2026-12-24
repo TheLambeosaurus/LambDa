@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct IOSSetupView: View {
     @ObservedObject var store: LambDaStore
@@ -9,6 +10,14 @@ struct IOSSetupView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    appleOnDeviceCard
+                } header: {
+                    Text("Built-In Private AI (Zero Cloud Logging)")
+                } footer: {
+                    Text("Apple On-Device runs completely inside Apple's hardware sandbox on iPhone 15 Pro, iPhone 16/17, and M-series iPads running iOS 26+. Nothing leaves your phone.")
+                }
+
                 Section {
                     Picker("Style", selection: $store.settings.appMode) {
                         ForEach(IOSAppMode.allCases) { mode in
@@ -37,10 +46,18 @@ struct IOSSetupView: View {
                 } header: {
                     Text("Free Online AI (Works Anywhere)")
                 } footer: {
-                    Text("All providers above offer official $0 free tiers with no credit card required. Google Gemini is the easiest all-around choice for everyday chat and photos.")
+                    Text("Privacy guide: Green = Private on your device or Home Mac. Blue = Free cloud with API no-training policy (Groq, Cerebras). Amber = Free cloud that may log or train on prompts (Gemini, OpenRouter, Mistral, GitHub) — great for recipes & general help, avoid private medical or financial info.")
                 }
 
                 Section {
+                    HStack(spacing: 6) {
+                        Image(systemName: "lock.shield.fill")
+                            .foregroundStyle(.green)
+                        Text("Private · Home Wi-Fi")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.green)
+                    }
+
                     TextField("http://192.168.1.50:11434", text: $macAddress)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -75,6 +92,7 @@ struct IOSSetupView: View {
                 }
             }
             .onAppear {
+                store.refreshAppleOnDevice()
                 for p in IOSProviderID.allCases where p.isCloud {
                     draftKeys[p] = store.keys[p] ?? ""
                 }
@@ -83,17 +101,70 @@ struct IOSSetupView: View {
         }
     }
 
+    private var appleOnDeviceCard: some View {
+        let avail = store.appleOnDeviceAvailability
+        let isActive = store.activeModel?.provider == .appleOnDevice
+        let badgeColor: Color = avail.isAvailable ? .green : (avail == .appleIntelligenceNotEnabled ? .orange : .secondary)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "lock.shield.fill")
+                    .font(.title3)
+                    .foregroundStyle(.green)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Apple On-Device Intelligence")
+                        .font(.headline)
+                    Text(avail.shortBadge)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(badgeColor)
+                }
+                Spacer()
+                if isActive {
+                    Label("Active", systemImage: "checkmark.circle.fill")
+                        .font(.caption.bold())
+                        .foregroundStyle(.green)
+                }
+            }
+
+            Text(avail.friendlyDetail)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            if avail.isAvailable && !isActive {
+                Button {
+                    store.settings.selectedModelID = IOSModelOption.appleOnDevice.id
+                    dismiss()
+                } label: {
+                    Label("Use Apple On-Device (100% Private)", systemImage: "lock.shield.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
+            } else if avail == .appleIntelligenceNotEnabled, let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+                Link(destination: settingsURL) {
+                    Label("Open iPhone Settings", systemImage: "gear")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.orange)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
     private func providerRow(_ provider: IOSProviderID) -> some View {
         let connected = !(store.keys[provider] ?? "").isEmpty
         let isTesting = store.testingProvider == provider
+        let tier = provider.privacyTier
+        let tierColor: Color = tier == .cloudMayLog ? .orange : .blue
         let binding = Binding<String>(
             get: { draftKeys[provider] ?? "" },
             set: { draftKeys[provider] = $0 }
         )
 
         return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(provider.displayName)
                             .font(.headline)
@@ -103,9 +174,23 @@ struct IOSSetupView: View {
                                 .font(.subheadline)
                         }
                     }
+                    HStack(spacing: 4) {
+                        Image(systemName: tier.systemIcon)
+                            .font(.caption2)
+                        Text(tier.shortLabel)
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(tierColor.opacity(0.14), in: Capsule())
+                    .foregroundStyle(tierColor)
+
                     Text(provider.friendlySubtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    Text(provider.privacyNote)
+                        .font(.caption2)
+                        .foregroundStyle(tier == .cloudMayLog ? Color.orange : Color.secondary)
                 }
                 Spacer()
                 if let url = provider.keyURL {

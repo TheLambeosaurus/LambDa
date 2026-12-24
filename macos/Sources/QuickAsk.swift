@@ -90,24 +90,33 @@ struct QuickAskView: View {
         VStack(spacing: 0) {
             // Header
             HStack(spacing: 8) {
-                Image(systemName: desk.isUsingCloudModel ? "cloud.fill" : "sparkles")
-                    .foregroundStyle(desk.isUsingCloudModel ? .blue : .teal)
+                Image(systemName: desk.activePrivacyTier.systemIcon)
+                    .foregroundStyle(desk.activePrivacyTier == .privateOnDevice ? Color.green : (desk.activePrivacyTier == .cloudMayLog ? Color.orange : Color.blue))
                 Text("LambDa Quick-Ask")
                     .font(.system(size: 13, weight: .semibold))
+                Text(desk.activePrivacyTier.compactBadge)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background((desk.activePrivacyTier == .privateOnDevice ? Color.green : (desk.activePrivacyTier == .cloudMayLog ? Color.orange : Color.blue)).opacity(0.14), in: Capsule())
+                    .foregroundStyle(desk.activePrivacyTier == .privateOnDevice ? Color.green : (desk.activePrivacyTier == .cloudMayLog ? Color.orange : Color.blue))
                 Spacer()
 
                 Menu {
-                    if !desk.installedModels.isEmpty {
-                        Section("Offline") {
+                    if desk.appleOnDeviceAvailability.isAvailable || !desk.installedModels.isEmpty {
+                        Section("Private · On-Device") {
+                            if desk.appleOnDeviceAvailability.isAvailable {
+                                Button("Apple On-Device · Built-In") { desk.selectedModel = AppleOnDeviceEngine.modelID }
+                            }
                             ForEach(desk.installedModels) { m in
                                 Button(m.displayName) { desk.selectedModel = m.name }
                             }
                         }
                     }
                     if !desk.configuredCloudModels.isEmpty {
-                        Section("Free Online") {
+                        Section("Free Online · Cloud") {
                             ForEach(desk.configuredCloudModels) { m in
-                                Button("\(m.displayName) · \(m.provider.shortName)") { desk.selectedModel = m.id }
+                                Button("\(m.displayName) · \(m.provider.shortName) [\(m.provider.privacyTier.compactBadge)]") { desk.selectedModel = m.id }
                             }
                         }
                     }
@@ -309,6 +318,7 @@ struct QuickAskView: View {
         running = true
 
         let modelTag = desk.settings.selectedModel
+        let useAppleOnDevice = desk.isUsingAppleOnDevice
         let cloudSel = desk.activeCloudSelection
         let apiKey = cloudSel.flatMap { desk.providerKeys[$0.provider] } ?? ""
         let baseURL = desk.settings.ollamaBaseURL
@@ -321,7 +331,12 @@ struct QuickAskView: View {
         runTask = Task {
             defer { running = false; runTask = nil }
             do {
-                if let cloudSel {
+                if useAppleOnDevice {
+                    _ = try await AppleOnDeviceEngine.streamTurn(
+                        messages: msgs, maxTokens: 1200, temperature: 0.25,
+                        onContent: { self.answer += $0 }
+                    )
+                } else if let cloudSel {
                     _ = try await CloudClient.streamTurn(
                         provider: cloudSel.provider, modelID: cloudSel.modelID, apiKey: apiKey,
                         messages: msgs, tools: nil, maxTokens: 1800, temperature: 0.25,

@@ -59,6 +59,7 @@ struct IOSThinkSplitter: Sendable {
     @Published var catalogByProvider: [IOSProviderID: [IOSModelOption]] = [:]
     @Published var homeMacModels: [IOSModelOption] = []
     @Published var homeMacOnline = false
+    @Published var appleOnDeviceAvailability: IOSAppleOnDeviceAvailability = IOSAppleOnDeviceEngine.checkAvailability()
 
     @Published var prompt = ""
     @Published var attachedImage: UIImage? = nil
@@ -84,20 +85,54 @@ struct IOSThinkSplitter: Sendable {
 
     var availableModels: [IOSModelOption] {
         var list: [IOSModelOption] = []
+        if appleOnDeviceAvailability.isAvailable {
+            list.append(.appleOnDevice)
+        }
+        list.append(contentsOf: homeMacModels)
         for p in IOSProviderID.allCases where p.isCloud {
             if let k = keys[p], !k.isEmpty {
                 list.append(contentsOf: catalogByProvider[p] ?? p.defaultModels)
             }
         }
-        list.append(contentsOf: homeMacModels)
         return list
     }
+
+    var privateModels: [IOSModelOption] {
+        availableModels.filter { $0.provider.privacyTier.isPrivate }
+    }
+
+    var cloudModels: [IOSModelOption] {
+        availableModels.filter { $0.provider.isCloud }
+    }
+
+    var hasPrivateModel: Bool { !privateModels.isEmpty }
 
     var activeModel: IOSModelOption? {
         availableModels.first { $0.id == settings.selectedModelID } ?? availableModels.first
     }
 
+    var activePrivacyTier: IOSPrivacyTier {
+        activeModel?.provider.privacyTier ?? (appleOnDeviceAvailability.isAvailable ? .privateOnDevice : .cloudMayLog)
+    }
+
     var isReady: Bool { !availableModels.isEmpty }
+
+    func refreshAppleOnDevice() {
+        appleOnDeviceAvailability = IOSAppleOnDeviceEngine.checkAvailability()
+        if activeModel == nil && appleOnDeviceAvailability.isAvailable {
+            settings.selectedModelID = IOSModelOption.appleOnDevice.id
+        }
+    }
+
+    func switchToBestPrivateModel() {
+        if appleOnDeviceAvailability.isAvailable {
+            settings.selectedModelID = IOSModelOption.appleOnDevice.id
+        } else if let mac = homeMacModels.first {
+            settings.selectedModelID = mac.id
+        } else {
+            showSetup = true
+        }
+    }
 
     init() {
         for p in IOSProviderID.allCases where p.isCloud {
@@ -115,6 +150,11 @@ struct IOSThinkSplitter: Sendable {
         }
         currentChatID = chats[0].id
         keys = IOSStorage.loadKeys()
+        appleOnDeviceAvailability = IOSAppleOnDeviceEngine.checkAvailability()
+        if availableModels.first(where: { $0.id == settings.selectedModelID }) == nil,
+           let first = availableModels.first {
+            settings.selectedModelID = first.id
+        }
 
         Task {
             await refreshOpenRouterFreeModels()
@@ -248,7 +288,7 @@ struct IOSThinkSplitter: Sendable {
         case .mistral:
             req = URLRequest(url: URL(string: "https://api.mistral.ai/v1/models")!, timeoutInterval: 10)
             req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-        case .ollama:
+        case .appleOnDevice, .ollama:
             return
         }
         let (_, resp) = try await URLSession.shared.data(for: req)
@@ -355,7 +395,7 @@ struct IOSThinkSplitter: Sendable {
                         role: "assistant",
                         content: finalContent + (Task.isCancelled ? "\n\n[Stopped]" : ""),
                         thinking: finalThink.isEmpty ? nil : finalThink,
-                        modelLabel: "\(model.displayName) · \(model.provider.shortName)"
+                        modelLabel: model.provider == .appleOnDevice ? "Apple On-Device · Private" : "\(model.displayName) · \(model.provider.shortName)"
                     )
                     chats[0].messages.append(reply)
                     chats[0].updatedAt = Date()
@@ -372,7 +412,14 @@ struct IOSThinkSplitter: Sendable {
             }
 
             do {
-                if model.provider == .ollama {
+                if model.provider == .appleOnDevice {
+                    try await IOSAppleOnDeviceEngine.streamReply(
+                        systemPrompt: systemPrompt(for: mode),
+                        history: history,
+                        temperature: mode == .everyday ? 0.45 : 0.2,
+                        onDelta: { delta in self.draft += delta }
+                    )
+                } else if model.provider == .ollama {
                     try await streamOllama(baseURL: ollamaURL, model: model, history: history, mode: mode)
                 } else {
                     try await streamOpenAICompat(model: model, apiKey: apiKey, history: history, mode: mode)

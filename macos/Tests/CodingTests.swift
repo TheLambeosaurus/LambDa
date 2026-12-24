@@ -261,6 +261,51 @@ import AppKit
 
         check(AppSettings().updateGitHubRepo == "TheLambeosaurus/LambDa", "Default GitHub update repo wired to TheLambeosaurus/LambDa")
 
+        // 12. LambDa 3.2 checks: Privacy Tiers, Apple On-Device FoundationModels availability, payload budget & private fallback
+        check(
+            CloudProviderID.gemini.privacyTier == .cloudMayLog
+                && CloudProviderID.openrouter.privacyTier == .cloudMayLog
+                && CloudProviderID.mistral.privacyTier == .cloudMayLog
+                && CloudProviderID.github.privacyTier == .cloudMayLog
+                && CloudProviderID.groq.privacyTier == .cloudNoTraining
+                && CloudProviderID.cerebras.privacyTier == .cloudNoTraining,
+            "PrivacyTier accurately classifies free cloud providers (May Log vs No Training)"
+        )
+
+        d.selectedModel = "cloud:gemini:gemini-2.5-flash"
+        let cloudTierOK = d.activePrivacyTier == .cloudMayLog
+        d.selectedModel = AppleOnDeviceEngine.modelID
+        let appleTierOK = d.isUsingAppleOnDevice && d.activePrivacyTier == .privateOnDevice && d.activeModelDisplayName == "Apple On-Device"
+        d.selectedModel = "cloud:openrouter:openrouter/free"
+        d.switchToBestPrivateModel()
+        let switchedPrivateOK = d.activePrivacyTier == .privateOnDevice
+        check(cloudTierOK && appleTierOK && switchedPrivateOK, "Desk activePrivacyTier & switchToBestPrivateModel work cleanly")
+
+        let fmAvail = AppleOnDeviceEngine.checkAvailability()
+        print("Apple On-Device availability on host Mac:", fmAvail.shortBadge)
+        check(!fmAvail.shortBadge.isEmpty && !fmAvail.detailMessage.isEmpty, "AppleOnDeviceEngine availability check runs cleanly on macOS 14+ target")
+
+        let payload = AppleOnDeviceEngine.buildPromptPayload(from: [
+            ["role": "system", "content": String(repeating: "S", count: 3000)],
+            ["role": "user", "content": "First turn"],
+            ["role": "assistant", "content": "Reply one"],
+            ["role": "user", "content": "Latest question", "images": ["AAAA"]]
+        ])
+        check(payload.instructions.count <= 1400 && payload.prompt.contains("Latest question") && payload.prompt.contains("First turn") && payload.hadImages, "AppleOnDeviceEngine trims context budget & detects image attachments")
+
+        if fmAvail.isAvailable {
+            let liveFM = try await AppleOnDeviceEngine.streamTurn(
+                messages: [
+                    ["role": "system", "content": "Reply concisely."],
+                    ["role": "user", "content": "Reply with the word LAMBDA only."]
+                ],
+                maxTokens: 64,
+                temperature: 0.1,
+                onContent: { _ in }
+            )
+            check(!liveFM.content.isEmpty, "Live Apple On-Device FoundationModels reply succeeded")
+        }
+
         print("CodingQA Total", count, "failures", errors)
         if errors > 0 { exit(1) }
     }

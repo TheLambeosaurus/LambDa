@@ -1,5 +1,50 @@
 import Foundation
 
+// MARK: - Privacy Tier Classification (Honest, Family-Friendly Guardrails)
+
+enum PrivacyTier: String, Codable, Equatable, Sendable {
+    case privateOnDevice
+    case cloudNoTraining
+    case cloudMayLog
+
+    var isPrivate: Bool { self == .privateOnDevice }
+
+    var shortLabel: String {
+        switch self {
+        case .privateOnDevice: return "Private · On-Device"
+        case .cloudNoTraining: return "Free Cloud · No Training"
+        case .cloudMayLog: return "Free Cloud · May Log"
+        }
+    }
+
+    var compactBadge: String {
+        switch self {
+        case .privateOnDevice: return "Private"
+        case .cloudNoTraining: return "No Train"
+        case .cloudMayLog: return "May Log"
+        }
+    }
+
+    var systemIcon: String {
+        switch self {
+        case .privateOnDevice: return "lock.shield.fill"
+        case .cloudNoTraining: return "cloud.fill"
+        case .cloudMayLog: return "exclamationmark.icloud.fill"
+        }
+    }
+
+    var explanation: String {
+        switch self {
+        case .privateOnDevice:
+            return "Runs 100% locally on your Mac — nothing leaves your device or is stored on any server."
+        case .cloudNoTraining:
+            return "Prompts are sent to the provider's cloud servers (API no-training policy). Switch to Private · On-Device for sensitive personal, medical, or financial info."
+        case .cloudMayLog:
+            return "Free cloud tiers may log or use prompts to improve models. Switch to Private · On-Device before sharing medical, financial, passwords, or private personal info."
+        }
+    }
+}
+
 // MARK: - Free Online AI Providers & Model Definitions
 
 enum CloudProviderID: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -11,6 +56,32 @@ enum CloudProviderID: String, Codable, CaseIterable, Identifiable, Sendable {
     case mistral
 
     var id: String { rawValue }
+
+    var privacyTier: PrivacyTier {
+        switch self {
+        case .groq, .cerebras:
+            return .cloudNoTraining
+        case .gemini, .openrouter, .github, .mistral:
+            return .cloudMayLog
+        }
+    }
+
+    var privacyNote: String {
+        switch self {
+        case .gemini:
+            return "Google AI Studio free tier may log & train on prompts to improve products."
+        case .openrouter:
+            return "OpenRouter :free routes require prompt-logging consent with upstream providers."
+        case .groq:
+            return "Groq API policy: no training on API prompts (still processed on cloud servers)."
+        case .github:
+            return "GitHub Models free tier may retain telemetry/prompts under GitHub's preview terms."
+        case .cerebras:
+            return "Cerebras API policy: no training on API prompts (still processed on cloud servers)."
+        case .mistral:
+            return "Mistral Experiment free tier allows Mistral to train on prompts."
+        }
+    }
 
     var displayName: String {
         switch self {

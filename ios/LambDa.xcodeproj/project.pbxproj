@@ -13,6 +13,7 @@
 		AA0000040000000000000004 /* iOSVoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000040000000000000004 /* iOSVoice.swift */; };
 		AA0000050000000000000005 /* iOSMarkdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000050000000000000005 /* iOSMarkdown.swift */; };
 		AA0000060000000000000006 /* iOSSetupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000060000000000000006 /* iOSSetupView.swift */; };
+		AA0000080000000000000008 /* iOSAppleOnDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000100000000000000010 /* iOSAppleOnDevice.swift */; };
 		AA0000070000000000000007 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000070000000000000007 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
@@ -23,6 +24,7 @@
 		BB0000040000000000000004 /* iOSVoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSVoice.swift; sourceTree = "<group>"; };
 		BB0000050000000000000005 /* iOSMarkdown.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSMarkdown.swift; sourceTree = "<group>"; };
 		BB0000060000000000000006 /* iOSSetupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSSetupView.swift; sourceTree = "<group>"; };
+		BB0000100000000000000010 /* iOSAppleOnDevice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSAppleOnDevice.swift; sourceTree = "<group>"; };
 		BB0000070000000000000007 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		BB0000080000000000000008 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		BB0000090000000000000009 /* LambDa.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LambDa.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -56,6 +58,7 @@
 				BB0000040000000000000004 /* iOSVoice.swift */,
 				BB0000050000000000000005 /* iOSMarkdown.swift */,
 				BB0000060000000000000006 /* iOSSetupView.swift */,
+				BB0000100000000000000010 /* iOSAppleOnDevice.swift */,
 				BB0000070000000000000007 /* Assets.xcassets */,
 				BB0000080000000000000008 /* Info.plist */,
 			);
@@ -145,6 +148,7 @@
 				AA0000040000000000000004 /* iOSVoice.swift in Sources */,
 				AA0000050000000000000005 /* iOSMarkdown.swift in Sources */,
 				AA0000060000000000000006 /* iOSSetupView.swift in Sources */,
+				AA0000080000000000000008 /* iOSAppleOnDevice.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -182,7 +186,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = 6Q92BDDXU3;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
@@ -191,7 +195,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 3.1;
+				MARKETING_VERSION = 3.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.trentonrobison.lambda.ios;
 				PRODUCT_NAME = LambDa;
 				SWIFT_VERSION = 5.0;
@@ -204,7 +208,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = 6Q92BDDXU3;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
@@ -213,7 +217,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 3.1;
+				MARKETING_VERSION = 3.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.trentonrobison.lambda.ios;
 				PRODUCT_NAME = LambDa;
 				SWIFT_VERSION = 5.0;

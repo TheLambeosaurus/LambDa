@@ -15,6 +15,7 @@ import UIKit
 
 struct IOSChatRootView: View {
     @ObservedObject var store: LambDaStore
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var voice = IOSVoiceController()
     @State private var showHistory = false
     @State private var showCamera = false
@@ -85,39 +86,80 @@ struct IOSChatRootView: View {
                     photoPickerItem = nil
                 }
             }
+            .onChange(of: scenePhase) {
+                if scenePhase == .active {
+                    store.refreshAppleOnDevice()
+                }
+            }
+        }
+    }
+
+    private func privacyColor(for tier: IOSPrivacyTier) -> Color {
+        switch tier {
+        case .privateOnDevice, .privateHomeWiFi: return .green
+        case .cloudNoTraining: return .blue
+        case .cloudMayLog: return .orange
         }
     }
 
     private var modelSelectorMenu: some View {
-        Menu {
-            if !store.availableModels.isEmpty {
-                ForEach(store.availableModels) { model in
-                    Button {
-                        store.settings.selectedModelID = model.id
-                    } label: {
-                        HStack {
-                            if model.id == store.activeModel?.id {
-                                Image(systemName: "checkmark")
+        let activeTier = store.activePrivacyTier
+        let tintColor = store.isReady ? privacyColor(for: activeTier) : .teal
+        return Menu {
+            if !store.privateModels.isEmpty {
+                Section("Private · Stays Local") {
+                    ForEach(store.privateModels) { model in
+                        Button {
+                            store.settings.selectedModelID = model.id
+                        } label: {
+                            HStack {
+                                if model.id == store.activeModel?.id {
+                                    Image(systemName: "checkmark")
+                                }
+                                Text("\(model.displayName) · \(model.provider.privacyTier.compactBadge)")
                             }
-                            Text("\(model.displayName) · \(model.provider.shortName)")
                         }
                     }
                 }
-                Divider()
             }
+            if !store.cloudModels.isEmpty {
+                Section("Free Online · Cloud") {
+                    ForEach(store.cloudModels) { model in
+                        Button {
+                            store.settings.selectedModelID = model.id
+                        } label: {
+                            HStack {
+                                if model.id == store.activeModel?.id {
+                                    Image(systemName: "checkmark")
+                                }
+                                Text("\(model.displayName) · \(model.provider.shortName) [\(model.provider.privacyTier.compactBadge)]")
+                            }
+                        }
+                    }
+                }
+            }
+            Divider()
             Button {
                 store.showSetup = true
             } label: {
-                Label("Add Free Models or Home Mac…", systemImage: "plus.circle")
+                Label("Private AI, Free Models & Setup…", systemImage: "lock.shield")
             }
         } label: {
             HStack(spacing: 5) {
-                Text("λ")
-                    .font(.system(size: 16, weight: .bold, design: .rounded))
-                    .foregroundStyle(.teal)
+                Image(systemName: store.isReady ? activeTier.systemIcon : "sparkles")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(tintColor)
                 Text(store.activeModel?.displayName ?? "Set Up LambDa")
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
+                if store.isReady {
+                    Text(activeTier.compactBadge)
+                        .font(.system(size: 10, weight: .semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(tintColor.opacity(0.16), in: Capsule())
+                        .foregroundStyle(tintColor)
+                }
                 Image(systemName: "chevron.down")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -193,13 +235,17 @@ struct IOSChatRootView: View {
             VStack(spacing: 6) {
                 Text("Hi, I'm LambDa")
                     .font(.title2.bold())
-                Text(store.isReady
-                     ? "Ask me anything, snap a photo, or tap the mic to talk."
-                     : "Connect a free AI model once and chat anywhere on your iPhone.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 16)
+                Text(
+                    store.activeModel?.provider == .appleOnDevice
+                        ? "Running 100% privately inside your iPhone — works even without internet."
+                        : (store.isReady
+                            ? "Ask me anything, snap a photo, or tap the mic to talk."
+                            : "Use built-in Apple On-Device AI, Home Mac Wi-Fi, or free online models.")
+                )
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 16)
             }
 
             if !store.isReady {
@@ -352,7 +398,42 @@ struct IOSChatRootView: View {
     }
 
     private var composerBar: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 6) {
+            if let model = store.activeModel {
+                let tier = model.provider.privacyTier
+                let tint = privacyColor(for: tier)
+                HStack(spacing: 6) {
+                    Image(systemName: tier.systemIcon)
+                        .font(.caption2)
+                        .foregroundStyle(tint)
+                    Text(
+                        tier == .privateOnDevice
+                            ? "Private · On-Device — stays inside your iPhone"
+                            : (tier == .privateHomeWiFi
+                                ? "Private · Home Wi-Fi — stays on your Home Mac"
+                                : (tier == .cloudMayLog
+                                    ? "Free cloud (\(model.provider.shortName)) may log chats — avoid private info"
+                                    : "Free cloud (\(model.provider.shortName)) · no training, sent to server"))
+                    )
+                    .font(.caption2)
+                    .foregroundStyle(tier == .cloudMayLog ? Color.orange : (tier.isPrivate ? Color.green : Color.secondary))
+                    .lineLimit(2)
+                    Spacer(minLength: 4)
+                    if !tier.isPrivate && store.hasPrivateModel && !store.running {
+                        Button("Use Private") {
+                            store.switchToBestPrivateModel()
+                        }
+                        .font(.caption2.bold())
+                        .buttonStyle(.bordered)
+                        .tint(.green)
+                        .controlSize(.mini)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(tint.opacity(0.09))
+            }
+
             if !store.errorMessage.isEmpty {
                 HStack {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)

@@ -200,44 +200,60 @@ struct Main: View {
 
             Divider()
 
-            // Footer: Offline/Online Health & Model Library Button
+            // Footer: Privacy Tier & Model Library Button
             VStack(spacing: 8) {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
+                    let tier = d.activePrivacyTier
+                    let tierColor: Color = tier == .privateOnDevice ? .green : (tier == .cloudMayLog ? .orange : .blue)
+                    Image(systemName: tier.systemIcon)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(tierColor)
                     if let cloud = d.activeCloudSelection {
-                        Image(systemName: "cloud.fill")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.blue)
-                        Text("Free Online · \(cloud.provider.shortName)")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.blue)
+                        Text("\(tier.shortLabel) · \(cloud.provider.shortName)")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(tierColor)
+                            .lineLimit(1)
+                    } else if d.isUsingAppleOnDevice {
+                        Text("Private · Apple Sandbox")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.green)
+                            .lineLimit(1)
+                    } else if d.ollamaOnline {
+                        Text("Private · On-Device")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.green)
+                            .lineLimit(1)
                     } else {
                         Circle()
-                            .fill(d.ollamaOnline ? Color.green : Color.orange)
+                            .fill(Color.orange)
                             .frame(width: 7, height: 7)
-                        Text(d.ollamaOnline ? "100% Offline · Local" : "Ollama Disconnected")
-                            .font(.system(size: 11, weight: .medium))
+                        Text("Ollama Disconnected")
+                            .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
-                    Spacer()
-                    if !d.isUsingCloudModel, let loaded = d.runningModels.first {
+                    Spacer(minLength: 2)
+                    if !d.isUsingCloudModel && !d.isUsingAppleOnDevice, let loaded = d.runningModels.first {
                         Text(loaded.name)
-                            .font(.system(size: 10, design: .monospaced))
+                            .font(.system(size: 9.5, design: .monospaced))
                             .foregroundStyle(.teal)
                             .lineLimit(1)
                     }
                 }
+                .help(d.activePrivacyTier.explanation)
 
                 Button {
                     d.showModelManager = true
                     Task { await d.refreshModels() }
                 } label: {
+                    let privateCount = d.installedModels.count + (d.appleOnDeviceAvailability.isAvailable ? 1 : 0)
                     HStack(spacing: 6) {
-                        Image(systemName: d.isUsingCloudModel ? "cloud" : "cpu")
-                            .foregroundStyle(d.isUsingCloudModel ? .blue : .teal)
+                        Image(systemName: d.activePrivacyTier.systemIcon)
+                            .foregroundStyle(d.activePrivacyTier == .privateOnDevice ? Color.green : (d.activePrivacyTier == .cloudMayLog ? Color.orange : Color.blue))
                         Text(
                             d.configuredCloudModels.isEmpty
-                                ? "Models (\(d.installedModels.count))"
-                                : "Models (\(d.installedModels.count)+\(d.configuredCloudModels.count))"
+                                ? "Models (\(privateCount))"
+                                : "Models (\(privateCount)+\(d.configuredCloudModels.count))"
                         )
                         .font(.system(size: 11.5, weight: .medium))
                         .lineLimit(1)
@@ -601,25 +617,44 @@ struct Main: View {
     }
 
     private func modelPickerMenu(maxTitleWidth: CGFloat) -> some View {
-        Menu {
-            if !d.installedModels.isEmpty {
-                Section("Offline · On This Mac") {
-                    ForEach(d.installedModels) { model in
-                        Button {
-                            d.selectedModel = model.name
-                        } label: {
-                            HStack {
-                                if model.name == d.selectedModel {
-                                    Image(systemName: "checkmark")
-                                }
-                                Text(modelMenuLabel(model))
+        let tier = d.activePrivacyTier
+        let tierColor: Color = tier == .privateOnDevice ? .green : (tier == .cloudMayLog ? .orange : .blue)
+        return Menu {
+            Section("Private · On-Device (Nothing Leaves Your Mac)") {
+                if d.appleOnDeviceAvailability.isAvailable {
+                    Button {
+                        d.selectedModel = AppleOnDeviceEngine.modelID
+                    } label: {
+                        HStack {
+                            if d.isUsingAppleOnDevice {
+                                Image(systemName: "checkmark")
                             }
+                            Text("Apple On-Device  [Built-In Sandbox · Private]")
+                        }
+                    }
+                } else {
+                    Button {
+                        d.modelManagerTab = .offline
+                        d.showModelManager = true
+                    } label: {
+                        Label("Apple On-Device (\(d.appleOnDeviceAvailability.shortBadge))", systemImage: "lock.shield")
+                    }
+                }
+                ForEach(d.installedModels) { model in
+                    Button {
+                        d.selectedModel = model.name
+                    } label: {
+                        HStack {
+                            if model.name == d.selectedModel {
+                                Image(systemName: "checkmark")
+                            }
+                            Text(modelMenuLabel(model))
                         }
                     }
                 }
             }
             if !d.configuredCloudModels.isEmpty {
-                Section("Free Online · Cloud") {
+                Section("Free Online · Cloud (Sent to Provider Servers)") {
                     ForEach(d.configuredCloudModels) { model in
                         Button {
                             d.selectedModel = model.id
@@ -628,7 +663,7 @@ struct Main: View {
                                 if model.id == d.selectedModel {
                                     Image(systemName: "checkmark")
                                 }
-                                Text("\(model.displayName) · \(model.provider.shortName) [\(model.contextLabel)]")
+                                Text("\(model.displayName) · \(model.provider.shortName) [\(model.provider.privacyTier.compactBadge)]")
                             }
                         }
                     }
@@ -636,40 +671,47 @@ struct Main: View {
             }
             Divider()
             Button {
+                d.modelManagerTab = .offline
+                d.showModelManager = true
+                Task { await d.refreshModels() }
+            } label: {
+                Label("Manage Private On-Device & Offline Models…", systemImage: "lock.shield")
+            }
+            Button {
                 d.modelManagerTab = .freeOnline
                 d.showModelManager = true
             } label: {
                 Label("Connect Free Online Models (Gemini, OpenRouter, Groq…)", systemImage: "cloud")
             }
-            Button {
-                d.modelManagerTab = .offline
-                d.showModelManager = true
-                Task { await d.refreshModels() }
-            } label: {
-                Label("Manage & Download Offline Models…", systemImage: "arrow.down.circle")
-            }
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: d.isUsingCloudModel ? "cloud.fill" : "cpu")
+                Image(systemName: tier.systemIcon)
                     .font(.caption)
-                    .foregroundStyle(d.isUsingCloudModel ? .blue : .teal)
+                    .foregroundStyle(tierColor)
                 Text(d.activeModelDisplayName)
                     .font(.system(size: 12, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: maxTitleWidth, alignment: .leading)
+                Text(tier.compactBadge)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(tierColor.opacity(0.15), in: Capsule())
+                    .foregroundStyle(tierColor)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9))
                     .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
-            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+            .background(tierColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(tierColor.opacity(0.24), lineWidth: 1))
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
         .disabled(d.running)
-        .help("Choose offline or free online AI model")
+        .help("\(tier.shortLabel) — \(tier.explanation)")
     }
 
     @ViewBuilder
@@ -899,11 +941,13 @@ struct Main: View {
                 Text("LambDa")
                     .font(.system(size: 27, weight: .bold))
                 Text(
-                    d.isUsingCloudModel
-                        ? "Coding workstation connected to \(d.activeModelDisplayName) (\(d.activeCloudSelection?.provider.shortName ?? "Free Online"))."
-                        : (d.ollamaOnline && !d.installedModels.isEmpty
-                            ? "Offline coding workstation running \(d.activeModelDisplayName) locally on this Mac."
-                            : "AI coding workstation supporting 100% offline Ollama models and free online cloud models.")
+                    d.isUsingAppleOnDevice
+                        ? "Running 100% privately inside Apple's on-device hardware sandbox — nothing leaves this Mac."
+                        : (d.isUsingCloudModel
+                            ? "Connected to \(d.activeModelDisplayName) (\(d.activeCloudSelection?.provider.shortName ?? "Free Online") · \(d.activePrivacyTier.shortLabel))."
+                            : (d.ollamaOnline && !d.installedModels.isEmpty
+                                ? "Running \(d.activeModelDisplayName) 100% privately & offline on this Mac."
+                                : "Private on-device AI (Apple Intelligence & Ollama) plus free online cloud models."))
                 )
                     .font(.system(size: 13.5))
                     .foregroundStyle(.secondary)
@@ -1364,6 +1408,39 @@ struct Main: View {
 
     private var composerArea: some View {
         VStack(spacing: 6) {
+            if let cloudSel = d.activeCloudSelection {
+                let tier = cloudSel.provider.privacyTier
+                let isMayLog = tier == .cloudMayLog
+                let tintColor: Color = isMayLog ? .orange : .blue
+                HStack(spacing: 7) {
+                    Image(systemName: tier.systemIcon)
+                        .font(.caption)
+                        .foregroundStyle(tintColor)
+                    Text(
+                        isMayLog
+                            ? "Free Cloud (\(cloudSel.provider.shortName)) may log prompts — don't share private medical, financial, or personal info."
+                            : "Free Cloud (\(cloudSel.provider.shortName)) · API no-training policy, but prompts still go to cloud servers."
+                    )
+                    .font(.system(size: 11))
+                    .foregroundStyle(isMayLog ? Color.orange : Color.secondary)
+                    .lineLimit(2)
+                    Spacer(minLength: 4)
+                    if d.hasAnyPrivateModel && !d.running {
+                        Button("Switch to Private") {
+                            d.switchToBestPrivateModel()
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.green)
+                        .controlSize(.mini)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(tintColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(tintColor.opacity(0.25), lineWidth: 1))
+                .padding(.horizontal, 18)
+            }
+
             if d.web {
                 HStack(spacing: 6) {
                     Image(systemName: "globe").foregroundStyle(.teal)
