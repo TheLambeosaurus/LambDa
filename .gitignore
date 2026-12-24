@@ -1,0 +1,17 @@
+.DS_Store
+Dist/
+*.log
+macos/check
+macos/webcheck
+macos/codingcheck
+ios/build/
+ios/DerivedData/
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+__pycache__/
+*.pyc
+provider-keys.json
+chats.json
+settings.json
+mcp-servers.json

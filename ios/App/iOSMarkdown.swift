@@ -1,0 +1,157 @@
+import SwiftUI
+import UIKit
+
+enum IOSMarkdownBlock: Identifiable {
+    case heading(Int, String, Int)
+    case paragraph(String, Int)
+    case code(String, String, Int)
+    case list(Bool, [String], Int)
+    case quote(String, Int)
+
+    var id: Int {
+        switch self {
+        case .heading(_, _, let i), .paragraph(_, let i), .code(_, _, let i),
+             .list(_, _, let i), .quote(_, let i): return i
+        }
+    }
+}
+
+struct IOSMarkdownView: View {
+    let text: String
+    let fontSize: CGFloat
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(parse(text)) { block in
+                switch block {
+                case .heading(let level, let content, _):
+                    inline(content)
+                        .font(.system(size: fontSize + (level == 1 ? 5 : (level == 2 ? 3 : 1.5)), weight: .bold))
+                        .padding(.top, 4)
+                case .paragraph(let content, _):
+                    inline(content)
+                        .font(.system(size: fontSize))
+                        .lineSpacing(4)
+                case .quote(let content, _):
+                    HStack(alignment: .top, spacing: 10) {
+                        RoundedRectangle(cornerRadius: 2).fill(Color.teal.opacity(0.7)).frame(width: 3)
+                        inline(content).font(.system(size: fontSize - 0.5)).foregroundStyle(.secondary)
+                    }
+                case .list(let ordered, let items, _):
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(ordered ? "\(idx + 1)." : "•")
+                                    .font(.system(size: fontSize, weight: .semibold))
+                                    .foregroundStyle(.teal)
+                                inline(item)
+                                    .font(.system(size: fontSize))
+                                    .lineSpacing(3)
+                            }
+                        }
+                    }
+                case .code(let lang, let code, _):
+                    IOSCodeCard(language: lang, code: code)
+                }
+            }
+        }
+        .textSelection(.enabled)
+    }
+
+    private func inline(_ raw: String) -> Text {
+        if let attr = try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
+            return Text(attr)
+        }
+        return Text(verbatim: raw)
+    }
+
+    private func parse(_ md: String) -> [IOSMarkdownBlock] {
+        let lines = md.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        var out: [IOSMarkdownBlock] = []
+        var i = 0, idx = 0
+        func next() -> Int { defer { idx += 1 }; return idx }
+
+        while i < lines.count {
+            let t = lines[i].trimmingCharacters(in: .whitespaces)
+            if t.isEmpty { i += 1; continue }
+
+            if t.hasPrefix("```") {
+                let lang = String(t.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                i += 1
+                var buf: [String] = []
+                while i < lines.count {
+                    if lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") { i += 1; break }
+                    buf.append(lines[i]); i += 1
+                }
+                out.append(.code(lang, buf.joined(separator: "\n"), next()))
+                continue
+            }
+            if t.hasPrefix("### ") { out.append(.heading(3, String(t.dropFirst(4)), next())); i += 1; continue }
+            if t.hasPrefix("## ") { out.append(.heading(2, String(t.dropFirst(3)), next())); i += 1; continue }
+            if t.hasPrefix("# ") { out.append(.heading(1, String(t.dropFirst(2)), next())); i += 1; continue }
+            if t.hasPrefix("> ") { out.append(.quote(String(t.dropFirst(2)), next())); i += 1; continue }
+
+            if t.hasPrefix("- ") || t.hasPrefix("* ") {
+                var items: [String] = []
+                while i < lines.count {
+                    let s = lines[i].trimmingCharacters(in: .whitespaces)
+                    if s.hasPrefix("- ") || s.hasPrefix("* ") { items.append(String(s.dropFirst(2))); i += 1 }
+                    else { break }
+                }
+                out.append(.list(false, items, next()))
+                continue
+            }
+
+            var para: [String] = []
+            while i < lines.count {
+                let s = lines[i].trimmingCharacters(in: .whitespaces)
+                if s.isEmpty || s.hasPrefix("```") || s.hasPrefix("# ") || s.hasPrefix("## ") || s.hasPrefix("### ") || s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("> ") {
+                    break
+                }
+                para.append(lines[i]); i += 1
+            }
+            if !para.isEmpty { out.append(.paragraph(para.joined(separator: "\n"), next())) }
+            else { i += 1 }
+        }
+        return out
+    }
+}
+
+struct IOSCodeCard: View {
+    let language: String
+    let code: String
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(language.isEmpty ? "code" : language)
+                    .font(.caption.monospaced().bold())
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    UIPasteboard.general.string = code
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
+                } label: {
+                    Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        .font(.caption.weight(.medium))
+                }
+                .foregroundStyle(copied ? .teal : .secondary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color.primary.opacity(0.06))
+
+            ScrollView(.horizontal, showsIndicators: true) {
+                Text(verbatim: code)
+                    .font(.system(size: 13.5, design: .monospaced))
+                    .padding(12)
+                    .textSelection(.enabled)
+            }
+        }
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.1), lineWidth: 1))
+    }
+}

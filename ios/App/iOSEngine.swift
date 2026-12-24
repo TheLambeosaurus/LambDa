@@ -1,0 +1,529 @@
+import SwiftUI
+import UIKit
+
+// MARK: - Streaming Think Tag Splitter
+
+struct IOSThinkSplitter: Sendable {
+    private var inThink = false
+    private var pending = ""
+
+    mutating func push(_ chunk: String) -> (thinking: String, content: String) {
+        pending += chunk
+        var t = "", c = ""
+        while !pending.isEmpty {
+            if inThink {
+                if let r = pending.range(of: "</think>") {
+                    t += String(pending[..<r.lowerBound])
+                    pending = String(pending[r.upperBound...])
+                    inThink = false
+                    while pending.hasPrefix("\n") { pending.removeFirst() }
+                } else {
+                    let keep = min(8, pending.count)
+                    let cut = pending.index(pending.endIndex, offsetBy: -keep)
+                    if cut > pending.startIndex { t += String(pending[..<cut]); pending = String(pending[cut...]) }
+                    break
+                }
+            } else {
+                if let r = pending.range(of: "<think>") {
+                    c += String(pending[..<r.lowerBound])
+                    pending = String(pending[r.upperBound...])
+                    inThink = true
+                } else if let r = pending.range(of: "</think>") {
+                    t += String(pending[..<r.lowerBound])
+                    pending = String(pending[r.upperBound...])
+                    while pending.hasPrefix("\n") { pending.removeFirst() }
+                } else {
+                    let keep = min(8, pending.count)
+                    let cut = pending.index(pending.endIndex, offsetBy: -keep)
+                    if cut > pending.startIndex { c += String(pending[..<cut]); pending = String(pending[cut...]) }
+                    break
+                }
+            }
+        }
+        return (t, c)
+    }
+
+    mutating func flush() -> (thinking: String, content: String) {
+        let rem = pending; pending = ""
+        return inThink ? (rem, "") : ("", rem)
+    }
+}
+
+// MARK: - Unified iOS Store (Free Online Cloud + Home Mac Ollama Bridge)
+
+@MainActor final class LambDaStore: ObservableObject {
+    @Published var chats: [IOSChat] = []
+    @Published var currentChatID: UUID? = nil
+    @Published var settings = IOSSettings() { didSet { saveSettings() } }
+    @Published var keys: [IOSProviderID: String] = [:]
+    @Published var catalogByProvider: [IOSProviderID: [IOSModelOption]] = [:]
+    @Published var homeMacModels: [IOSModelOption] = []
+    @Published var homeMacOnline = false
+
+    @Published var prompt = ""
+    @Published var attachedImage: UIImage? = nil
+    @Published var draft = ""
+    @Published var liveThinking = ""
+    @Published var running = false
+    @Published var errorMessage = ""
+    @Published var testingProvider: IOSProviderID? = nil
+    @Published var providerError: [IOSProviderID: String] = [:]
+    @Published var showSetup = false
+    @Published var searchQuery = ""
+
+    private var activeTask: Task<Void, Never>? = nil
+
+    var currentIndex: Int {
+        chats.firstIndex(where: { $0.id == currentChatID }) ?? 0
+    }
+
+    var currentChat: IOSChat {
+        guard !chats.isEmpty else { return IOSChat() }
+        return chats[currentIndex]
+    }
+
+    var availableModels: [IOSModelOption] {
+        var list: [IOSModelOption] = []
+        for p in IOSProviderID.allCases where p.isCloud {
+            if let k = keys[p], !k.isEmpty {
+                list.append(contentsOf: catalogByProvider[p] ?? p.defaultModels)
+            }
+        }
+        list.append(contentsOf: homeMacModels)
+        return list
+    }
+
+    var activeModel: IOSModelOption? {
+        availableModels.first { $0.id == settings.selectedModelID } ?? availableModels.first
+    }
+
+    var isReady: Bool { !availableModels.isEmpty }
+
+    init() {
+        for p in IOSProviderID.allCases where p.isCloud {
+            catalogByProvider[p] = p.defaultModels
+        }
+        if let data = try? Data(contentsOf: IOSStorage.settingsURL),
+           let dec = try? JSONDecoder().decode(IOSSettings.self, from: data) {
+            settings = dec
+        }
+        if let data = try? Data(contentsOf: IOSStorage.chatsURL),
+           let dec = try? JSONDecoder().decode([IOSChat].self, from: data), !dec.isEmpty {
+            chats = dec
+        } else {
+            chats = [IOSChat()]
+        }
+        currentChatID = chats[0].id
+        keys = IOSStorage.loadKeys()
+
+        Task {
+            await refreshOpenRouterFreeModels()
+            if !settings.homeMacOllamaURL.isEmpty {
+                await refreshHomeMacModels()
+            }
+        }
+    }
+
+    func saveChats() {
+        if let data = try? JSONEncoder().encode(chats) {
+            try? data.write(to: IOSStorage.chatsURL, options: .atomic)
+        }
+    }
+
+    private func saveSettings() {
+        if let data = try? JSONEncoder().encode(settings) {
+            try? data.write(to: IOSStorage.settingsURL, options: .atomic)
+        }
+    }
+
+    func newChat() {
+        guard !running else { return }
+        if !chats[0].messages.isEmpty {
+            chats.insert(IOSChat(), at: 0)
+        }
+        currentChatID = chats[0].id
+        prompt = ""
+        attachedImage = nil
+        errorMessage = ""
+    }
+
+    func deleteChat(id: UUID) {
+        guard !running else { return }
+        chats.removeAll { $0.id == id }
+        if chats.isEmpty { chats = [IOSChat()] }
+        if currentChatID == id { currentChatID = chats[0].id }
+        saveChats()
+    }
+
+    func togglePin(id: UUID) {
+        guard let i = chats.firstIndex(where: { $0.id == id }) else { return }
+        chats[i].isPinned.toggle()
+        saveChats()
+    }
+
+    // MARK: - Provider & Home Mac Discovery
+
+    func refreshOpenRouterFreeModels() async {
+        guard let url = URL(string: "https://openrouter.ai/api/v1/models") else { return }
+        var req = URLRequest(url: url, timeoutInterval: 10)
+        req.setValue("LambDa-iOS/3.1", forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let entries = obj["data"] as? [[String: Any]] else { return }
+
+        var found: [IOSModelOption] = []
+        for e in entries {
+            guard let id = e["id"] as? String, !id.hasPrefix("~"), !id.lowercased().contains("lyria") else { continue }
+            let p = e["pricing"] as? [String: Any] ?? [:]
+            guard "\(p["prompt"] ?? "")" == "0" && "\(p["completion"] ?? "")" == "0" else { continue }
+            let rawName = (e["name"] as? String) ?? id
+            let clean = rawName.replacingOccurrences(of: " (free)", with: "", options: .caseInsensitive).trimmingCharacters(in: .whitespaces)
+            let arch = e["architecture"] as? [String: Any] ?? [:]
+            let mods = Set((arch["input_modalities"] as? [String]) ?? [])
+            found.append(IOSModelOption(
+                provider: .openrouter,
+                modelID: id,
+                displayName: clean + " (Free)",
+                supportsVision: mods.contains("image") || id.lowercased().contains("-vl"),
+                supportsThinking: id.lowercased().contains("r1") || id.lowercased().contains("gemma-4") || id.lowercased().contains("think")
+            ))
+        }
+        if !found.isEmpty {
+            catalogByProvider[.openrouter] = Array(found.prefix(12))
+        }
+    }
+
+    func saveAndTestCloudKey(_ provider: IOSProviderID, key: String) async {
+        let clean = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else {
+            providerError[provider] = "Paste a free API key first."
+            return
+        }
+        testingProvider = provider
+        providerError[provider] = nil
+        defer { testingProvider = nil }
+
+        do {
+            try await validateCloudKey(provider: provider, key: clean)
+            keys[provider] = clean
+            IOSStorage.saveKeys(keys)
+            if provider == .openrouter { await refreshOpenRouterFreeModels() }
+            if let first = (catalogByProvider[provider] ?? provider.defaultModels).first {
+                settings.selectedModelID = first.id
+            }
+        } catch {
+            providerError[provider] = error.localizedDescription
+        }
+    }
+
+    func removeCloudKey(_ provider: IOSProviderID) {
+        keys[provider] = nil
+        providerError[provider] = nil
+        IOSStorage.saveKeys(keys)
+        if let first = availableModels.first {
+            settings.selectedModelID = first.id
+        }
+    }
+
+    private func validateCloudKey(provider: IOSProviderID, key: String) async throws {
+        var req: URLRequest
+        switch provider {
+        case .gemini:
+            var comps = URLComponents(string: "https://generativelanguage.googleapis.com/v1beta/models")!
+            comps.queryItems = [URLQueryItem(name: "key", value: key)]
+            req = URLRequest(url: comps.url!, timeoutInterval: 10)
+        case .openrouter:
+            req = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/auth/key")!, timeoutInterval: 10)
+            req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        case .groq:
+            req = URLRequest(url: URL(string: "https://api.groq.com/openai/v1/models")!, timeoutInterval: 10)
+            req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        case .github:
+            req = URLRequest(url: URL(string: "https://models.github.ai/catalog/models")!, timeoutInterval: 10)
+            req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        case .cerebras:
+            req = URLRequest(url: URL(string: "https://api.cerebras.ai/v1/models")!, timeoutInterval: 10)
+            req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        case .mistral:
+            req = URLRequest(url: URL(string: "https://api.mistral.ai/v1/models")!, timeoutInterval: 10)
+            req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        case .ollama:
+            return
+        }
+        let (_, resp) = try await URLSession.shared.data(for: req)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw LambDaIssue.message("\(provider.shortName) didn't accept that key (HTTP \(http.statusCode)). Double-check and try again.")
+        }
+    }
+
+    func refreshHomeMacModels() async {
+        let base = settings.homeMacOllamaURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !base.isEmpty, let url = URL(string: base + "/api/tags") else {
+            homeMacModels = []
+            homeMacOnline = false
+            return
+        }
+        var req = URLRequest(url: url, timeoutInterval: 5)
+        req.httpMethod = "GET"
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let arr = obj["models"] as? [[String: Any]] else {
+                homeMacOnline = false
+                homeMacModels = []
+                return
+            }
+            homeMacModels = arr.compactMap { entry in
+                guard let name = entry["name"] as? String else { return nil }
+                let caps = Set((entry["capabilities"] as? [String]) ?? [])
+                return IOSModelOption(
+                    provider: .ollama,
+                    modelID: name,
+                    displayName: name,
+                    supportsVision: caps.contains("vision") || name.lowercased().contains("gemma4") || name.lowercased().contains("qwen3.5"),
+                    supportsThinking: caps.contains("thinking") || name.lowercased().contains("qwen3") || name.lowercased().contains("r1")
+                )
+            }
+            homeMacOnline = true
+            if activeModel == nil, let first = homeMacModels.first {
+                settings.selectedModelID = first.id
+            }
+        } catch {
+            homeMacOnline = false
+            homeMacModels = []
+        }
+    }
+
+    // MARK: - Send, Stream & Regenerate
+
+    func stop() {
+        activeTask?.cancel()
+    }
+
+    func regenerateLast(onComplete: ((IOSMessage) -> Void)? = nil) {
+        guard !running else { return }
+        var c = chats[currentIndex]
+        if c.messages.last?.role == "assistant" { c.messages.removeLast() }
+        guard let lastUser = c.messages.last, lastUser.role == "user" else { return }
+        c.messages.removeLast()
+        chats[currentIndex] = c
+        prompt = lastUser.content
+        if let b64 = lastUser.imageBase64, let d = Data(base64Encoded: b64) {
+            attachedImage = UIImage(data: d)
+        }
+        send(onComplete: onComplete)
+    }
+
+    func send(onComplete: ((IOSMessage) -> Void)? = nil) {
+        let q = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !running, (!q.isEmpty || attachedImage != nil) else { return }
+        guard let model = activeModel else {
+            showSetup = true
+            return
+        }
+
+        let imageBase64 = attachedImage.flatMap { encodeJPEG($0) }
+        let finalText = q.isEmpty ? "What is in this photo?" : q
+
+        var chat = chats.remove(at: currentIndex)
+        chat.messages.append(IOSMessage(role: "user", content: finalText, imageBase64: imageBase64))
+        chat.updatedAt = Date()
+        chats.insert(chat, at: 0)
+        currentChatID = chat.id
+
+        prompt = ""
+        attachedImage = nil
+        draft = ""
+        liveThinking = ""
+        errorMessage = ""
+        running = true
+        saveChats()
+
+        let history = chat.messages
+        let mode = settings.appMode
+        let apiKey = keys[model.provider] ?? ""
+        let ollamaURL = settings.homeMacOllamaURL
+
+        activeTask = Task {
+            defer {
+                let finalContent = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                let finalThink = liveThinking.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !finalContent.isEmpty {
+                    let reply = IOSMessage(
+                        role: "assistant",
+                        content: finalContent + (Task.isCancelled ? "\n\n[Stopped]" : ""),
+                        thinking: finalThink.isEmpty ? nil : finalThink,
+                        modelLabel: "\(model.displayName) · \(model.provider.shortName)"
+                    )
+                    chats[0].messages.append(reply)
+                    chats[0].updatedAt = Date()
+                    saveChats()
+                    onComplete?(reply)
+                } else if chats[0].id == chat.id && !chats[0].messages.isEmpty {
+                    chats[0].messages.removeLast()
+                    prompt = finalText
+                }
+                draft = ""
+                liveThinking = ""
+                running = false
+                activeTask = nil
+            }
+
+            do {
+                if model.provider == .ollama {
+                    try await streamOllama(baseURL: ollamaURL, model: model, history: history, mode: mode)
+                } else {
+                    try await streamOpenAICompat(model: model, apiKey: apiKey, history: history, mode: mode)
+                }
+            } catch {
+                if !Task.isCancelled {
+                    errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func systemPrompt(for mode: IOSAppMode) -> String {
+        let today = Date.now.formatted(date: .long, time: .omitted)
+        switch mode {
+        case .everyday:
+            return "You are LambDa, a warm, helpful, clear everyday AI assistant on iPhone. Today is \(today). Give friendly, practical, easy-to-read answers without unnecessary jargon."
+        case .code:
+            return "You are LambDa, a sharp software engineering assistant on iPhone. Today is \(today). Give concise, accurate technical answers and clean Markdown code blocks."
+        }
+    }
+
+    private func streamOpenAICompat(model: IOSModelOption, apiKey: String, history: [IOSMessage], mode: IOSAppMode) async throws {
+        guard let url = URL(string: model.provider.chatEndpoint) else {
+            throw LambDaIssue.message("Invalid endpoint.")
+        }
+        var apiMsgs: [[String: Any]] = [["role": "system", "content": systemPrompt(for: mode)]]
+        for m in history.suffix(18) {
+            if m.role == "user", let b64 = m.imageBase64 {
+                apiMsgs.append([
+                    "role": "user",
+                    "content": [
+                        ["type": "text", "text": m.content],
+                        ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64,\(b64)"]]
+                    ]
+                ])
+            } else {
+                apiMsgs.append(["role": m.role, "content": m.content])
+            }
+        }
+
+        var req = URLRequest(url: url, timeoutInterval: 120)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        if model.provider == .openrouter {
+            req.setValue("https://lambda-app.local", forHTTPHeaderField: "HTTP-Referer")
+            req.setValue("LambDa iOS", forHTTPHeaderField: "X-Title")
+        }
+        req.httpBody = try JSONSerialization.data(withJSONObject: [
+            "model": model.modelID,
+            "messages": apiMsgs,
+            "stream": true,
+            "temperature": mode == .everyday ? 0.5 : 0.2,
+            "max_tokens": 2500
+        ])
+
+        let (bytes, resp) = try await URLSession.shared.bytes(for: req)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            if http.statusCode == 429 {
+                throw LambDaIssue.message("Free tier is momentarily busy on \(model.provider.shortName). Try again in a moment or switch models.")
+            }
+            if http.statusCode == 401 || http.statusCode == 403 {
+                throw LambDaIssue.message("Please check your free \(model.provider.shortName) key in Settings.")
+            }
+            throw LambDaIssue.message("\(model.provider.shortName) returned HTTP \(http.statusCode).")
+        }
+
+        var splitter = IOSThinkSplitter()
+        for try await raw in bytes.lines {
+            try Task.checkCancellation()
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard line.hasPrefix("data:") else { continue }
+            let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+            if payload == "[DONE]" { break }
+            guard let data = payload.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let choices = obj["choices"] as? [[String: Any]],
+                  let delta = choices.first?["delta"] as? [String: Any] else { continue }
+
+            let think = (delta["reasoning_content"] as? String) ?? (delta["reasoning"] as? String) ?? ""
+            if !think.isEmpty { liveThinking += think }
+            if let chunk = delta["content"] as? String, !chunk.isEmpty {
+                let s = splitter.push(chunk)
+                if !s.thinking.isEmpty { liveThinking += s.thinking }
+                if !s.content.isEmpty { draft += s.content }
+            }
+        }
+        let tail = splitter.flush()
+        if !tail.thinking.isEmpty { liveThinking += tail.thinking }
+        if !tail.content.isEmpty { draft += tail.content }
+    }
+
+    private func streamOllama(baseURL: String, model: IOSModelOption, history: [IOSMessage], mode: IOSAppMode) async throws {
+        let base = baseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let url = URL(string: base + "/api/chat") else {
+            throw LambDaIssue.message("Set your Home Mac address in Settings first.")
+        }
+        var apiMsgs: [[String: Any]] = [["role": "system", "content": systemPrompt(for: mode)]]
+        for m in history.suffix(12) {
+            var entry: [String: Any] = ["role": m.role, "content": m.content]
+            if m.role == "user", let b64 = m.imageBase64 { entry["images"] = [b64] }
+            apiMsgs.append(entry)
+        }
+        var body: [String: Any] = [
+            "model": model.modelID,
+            "messages": apiMsgs,
+            "stream": true,
+            "options": ["num_ctx": 4096, "num_predict": 1800]
+        ]
+        if model.supportsThinking {
+            let lower = model.modelID.lowercased()
+            body["think"] = lower.hasPrefix("qwen3:") || lower.hasPrefix("deepseek-r1")
+        }
+        var req = URLRequest(url: url, timeoutInterval: 180)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (bytes, resp) = try await URLSession.shared.bytes(for: req)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw LambDaIssue.message("Home Mac Ollama returned HTTP \(http.statusCode).")
+        }
+
+        var splitter = IOSThinkSplitter()
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            guard let data = line.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+            if let err = obj["error"] as? String { throw LambDaIssue.message(err) }
+            if let msg = obj["message"] as? [String: Any] {
+                if let t = msg["thinking"] as? String, !t.isEmpty { liveThinking += t }
+                if let c = msg["content"] as? String, !c.isEmpty {
+                    let s = splitter.push(c)
+                    if !s.thinking.isEmpty { liveThinking += s.thinking }
+                    if !s.content.isEmpty { draft += s.content }
+                }
+            }
+            if (obj["done"] as? Bool) == true { break }
+        }
+        let tail = splitter.flush()
+        if !tail.thinking.isEmpty { liveThinking += tail.thinking }
+        if !tail.content.isEmpty { draft += tail.content }
+    }
+
+    private func encodeJPEG(_ img: UIImage) -> String? {
+        let maxDim: CGFloat = 1024
+        let scale = min(1.0, maxDim / max(img.size.width, img.size.height))
+        let newSize = CGSize(width: max(1, img.size.width * scale), height: max(1, img.size.height * scale))
+        let renderer = UIGraphicsImageRenderer(size: newSize)
+        let resized = renderer.image { _ in img.draw(in: CGRect(origin: .zero, size: newSize)) }
+        return resized.jpegData(compressionQuality: 0.82)?.base64EncodedString()
+    }
+}

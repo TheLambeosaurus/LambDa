@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+
+APP_PATH="${1:-$HOME/Applications/LambDa.app}"
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+SDK="$(xcrun --show-sdk-path)"
+SOURCES=(
+  Sources/Chat.swift Sources/Models.swift Sources/CloudProviders.swift
+  Sources/Tools.swift Sources/RepoMap.swift Sources/VoiceInput.swift
+  Sources/MCPClient.swift Sources/Updater.swift Sources/TerminalSession.swift
+  Sources/Engine.swift Sources/Markdown.swift Sources/Inspector.swift
+  Sources/ModelManager.swift Sources/QuickAsk.swift Sources/CompareView.swift
+  Sources/Web.swift
+)
+
+rm -rf "$APP_PATH"
+mkdir -p "$APP_PATH/Contents/MacOS"
+mkdir -p "$APP_PATH/Contents/Resources"
+
+cp Assets/LambDa.icns "$APP_PATH/Contents/Resources/"
+cp Sources/web.py "$APP_PATH/Contents/Resources/"
+
+TMP_BUILD="$(mktemp -d)"
+trap 'rm -rf "$TMP_BUILD"' EXIT
+
+# Build Universal Binary (Apple Silicon arm64 + Intel x86_64) targeting macOS 14.0+
+swiftc -O -parse-as-library -sdk "$SDK" -target arm64-apple-macos14.0 "${SOURCES[@]}" -o "$TMP_BUILD/LambDa-arm64"
+swiftc -O -parse-as-library -sdk "$SDK" -target x86_64-apple-macos14.0 "${SOURCES[@]}" -o "$TMP_BUILD/LambDa-x86_64"
+lipo -create "$TMP_BUILD/LambDa-arm64" "$TMP_BUILD/LambDa-x86_64" -output "$APP_PATH/Contents/MacOS/LambDa"
+chmod +x "$APP_PATH/Contents/MacOS/LambDa"
+
+cat >"$APP_PATH/Contents/Info.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>LambDa</string>
+<key>CFBundleDisplayName</key><string>LambDa</string>
+<key>CFBundleIdentifier</key><string>com.trentonrobison.lambda</string>
+<key>CFBundleExecutable</key><string>LambDa</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleIconFile</key><string>LambDa.icns</string>
+<key>CFBundleVersion</key><string>10</string>
+<key>CFBundleShortVersionString</key><string>3.1</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>LambDa uses your microphone for optional on-device push-to-talk voice dictation.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>LambDa uses Apple on-device speech recognition to transcribe voice prompts privately on your Mac.</string>
+</dict></plist>
+EOF
+
+if [ "$SIGN_IDENTITY" = "-" ]; then
+  codesign --force --deep --sign - "$APP_PATH"
+else
+  codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_PATH"
+fi
+
+echo "Built Universal $APP_PATH (3.1 build 10, macOS 14.0+, arm64 + x86_64)"

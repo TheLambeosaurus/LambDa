@@ -1,0 +1,267 @@
+import Foundation
+import AppKit
+
+@main struct CodingQA {
+    @MainActor static func main() async throws {
+        let _ = NSApplication.shared
+        var count = 0
+        var errors = 0
+        func check(_ ok: Bool, _ label: String) {
+            count += 1
+            if !ok { errors += 1 }
+            print(ok ? "PASS" : "FAIL", label)
+            fflush(stdout)
+        }
+
+        // 1. Backward compatibility with v1.1 chats.json
+        let oldJSON = """
+        [{"id":"11111111-1111-1111-1111-111111111111","messages":[{"id":"22222222-2222-2222-2222-222222222222","role":"user","content":"Hello legacy chat"}]}]
+        """
+        let legacyChats = try? JSONDecoder().decode([Chat].self, from: Data(oldJSON.utf8))
+        check(legacyChats?.count == 1 && legacyChats?[0].title == "Hello legacy chat" && legacyChats?[0].isPinned == false, "backward compatible v1.1 chats.json decode")
+
+        // 2. ThinkTagSplitter across split chunks & orphan </think>
+        var s1 = ThinkTagSplitter()
+        let p1 = s1.push("<thi")
+        let p2 = s1.push("nk>step one</th")
+        let p3 = s1.push("ink>\n\nFinal answer")
+        let p4 = s1.flush()
+        let tAll = p1.thinking + p2.thinking + p3.thinking + p4.thinking
+        let cAll = p1.content + p2.content + p3.content + p4.content
+        check(tAll == "step one" && cAll == "Final answer", "ThinkTagSplitter split chunks")
+
+        var s2 = ThinkTagSplitter()
+        let o1 = s2.push("hidden reasoning here</think>\nClean answer")
+        let o2 = s2.flush()
+        check((o1.thinking + o2.thinking) == "hidden reasoning here" && (o1.content + o2.content) == "Clean answer", "ThinkTagSplitter orphan closing tag")
+
+        // 3. Markdown & GFM table + code artifact extraction
+        let md = """
+        # Plan
+        Summary with `inline` code.
+
+        | File | Status |
+        | --- | --- |
+        | App.swift | OK |
+
+        ```swift:App.swift
+        struct App {
+            let answer = 42
+        }
+        ```
+        """
+        let blocks = MarkdownParser.parse(md)
+        let extracted = MarkdownParser.extractCodeBlocks(from: md)
+        let hasTable = blocks.contains { if case .table(let h, let r, _) = $0 { return h.count == 2 && r.count == 1 }; return false }
+        check(hasTable, "Markdown GFM table parsing")
+        check(extracted.count == 1 && extracted[0].language == "swift" && extracted[0].filename == "App.swift" && extracted[0].code.contains("answer = 42"), "Markdown code artifact extraction")
+
+        // 4. Sandboxed workspace tools + unified diff + revert
+        let ws = FileManager.default.temporaryDirectory.appending(path: "EverydayAI-ws-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: ws, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: ws) }
+
+        let swiftFile = ws.appending(path: "Calculator.swift")
+        let initialCode = "struct Calculator {\n    static let secretTag = \"COBALT-99\"\n    static func add(_ a: Int, _ b: Int) -> Int { a + b }\n}\n"
+        try initialCode.write(to: swiftFile, atomically: true, encoding: .utf8)
+
+        // Sandbox escape rejection
+        var blockedEscape = false
+        do { _ = try WorkspaceTools.resolveSafePath("../../etc/passwd", root: ws) }
+        catch { blockedEscape = true }
+        check(blockedEscape, "sandbox rejects parent traversal")
+
+        var blockedAbs = false
+        do { _ = try WorkspaceTools.resolveSafePath("/etc/hosts", root: ws) }
+        catch { blockedAbs = true }
+        check(blockedAbs, "sandbox rejects external absolute path")
+
+        // list_files, read_file, search_code
+        let listed = WorkspaceTools.prepareToolCall(id: "t1", name: "list_files", arguments: [:], workspaceRoot: ws, autoApproveEdits: false)
+        check(listed.activity.status == .completed && listed.activity.output.contains("Calculator.swift"), "list_files tool")
+
+        let read = WorkspaceTools.prepareToolCall(id: "t2", name: "read_file", arguments: ["path": "Calculator.swift", "start_line": 1, "end_line": 4], workspaceRoot: ws, autoApproveEdits: false)
+        check(read.activity.status == .completed && read.activity.output.contains("COBALT-99"), "read_file tool")
+
+        let searched = WorkspaceTools.prepareToolCall(id: "t3", name: "search_code", arguments: ["query": "COBALT-99"], workspaceRoot: ws, autoApproveEdits: false)
+        check(searched.activity.status == .completed && searched.activity.output.contains("Calculator.swift:2"), "search_code tool")
+
+        // edit_file + approval gating + commit + revert
+        let editPrep = WorkspaceTools.prepareToolCall(
+            id: "t4", name: "edit_file",
+            arguments: ["path": "Calculator.swift", "old_text": "a + b", "new_text": "a + b + 1"],
+            workspaceRoot: ws, autoApproveEdits: false
+        )
+        check(editPrep.requiresApproval && editPrep.activity.addedLines == 1 && editPrep.activity.removedLines == 1 && (editPrep.activity.unifiedDiff?.contains("+    static func add") == true), "edit_file unified diff & approval gate")
+        try WorkspaceTools.commitFileWrite(targetURL: editPrep.targetURL!, content: editPrep.pendingNewContent!)
+        let editedDisk = try String(contentsOf: swiftFile, encoding: .utf8)
+        check(editedDisk.contains("a + b + 1"), "commitFileWrite updates disk")
+        try WorkspaceTools.revertFileEdit(activity: editPrep.activity, workspaceRoot: ws)
+        let revertedDisk = try String(contentsOf: swiftFile, encoding: .utf8)
+        check(revertedDisk == initialCode, "revertFileEdit restores original content")
+
+        // run_command
+        let cmdRes = await WorkspaceTools.runShellCommand("echo hello_codex && pwd", in: ws)
+        check(cmdRes.exitCode == 0 && cmdRes.output.contains("hello_codex"), "runShellCommand captures stdout & exit 0")
+
+        // 5. Live Ollama discovery + model catalog
+        let d = Desk()
+        await d.refreshModels()
+        check(d.ollamaOnline && d.installedModels.count >= 5, "Ollama discovers all 5 installed offline models")
+        check(CatalogModel.all.count >= 15, "curated offline model variety catalog")
+
+        // 6. Live multi-turn Agentic coding test (read_file in workspace!)
+        d.setWorkspace(ws)
+        await d.refreshWorkspaceState()
+        d.settings.codingMode = .agent
+        d.selectedModel = "gemma4:12b"
+        d.prompt = "Read Calculator.swift in the workspace and tell me the exact value of secretTag."
+        d.send()
+        await d.job?.value
+        let agentReply = d.chats[0].messages.last?.content ?? ""
+        let usedTools = !(d.chats[0].messages.last?.toolCalls?.isEmpty ?? true)
+        print("Gemma4 Agent reply:", agentReply.prefix(160))
+        check(usedTools && agentReply.contains("COBALT-99"), "live offline coding agent tool loop (gemma4:12b)")
+
+        // 7. Verify newly installed offline coding/reasoning models end-to-end
+        d.settings.codingMode = .chat
+        d.setWorkspace(nil)
+        for (modelTag, expected) in [("qwen2.5-coder:7b", "func"), ("qwen3.5:9b", "42"), ("deepseek-r1:8b", "42")] {
+            d.start()
+            d.selectedModel = modelTag
+            d.reason = (modelTag == "deepseek-r1:8b")
+            d.prompt = modelTag == "qwen2.5-coder:7b"
+                ? "Write a one-line Swift function named square that returns x * x inside a swift code block."
+                : "What is 6 times 7? Reply with only the number 42."
+            d.send()
+            await d.job?.value
+            let reply = d.chats[0].messages.last?.content ?? ""
+            print("\(modelTag) reply:", reply.prefix(120))
+            check(!reply.isEmpty && !reply.contains("<think>") && !reply.contains("</think>") && reply.contains(expected), "offline model verified: \(modelTag)")
+        }
+
+        // 8. Free Online Providers: selection parsing, OpenAI message/tool/vision conversion, 0600 key storage, live OpenRouter free catalog
+        let parsed = CloudModel.parseSelectionID("cloud:openrouter:google/gemma-4-31b-it:free")
+        check(parsed?.provider == .openrouter && parsed?.modelID == "google/gemma-4-31b-it:free", "CloudModel namespaced ID parsing")
+        check(CloudModel.parseSelectionID("gemma4:12b") == nil, "Local Ollama tag not misidentified as cloud")
+
+        let converted = CloudClient.convertMessagesToOpenAI([
+            ["role": "user", "content": "Inspect screenshot", "images": ["AAAA"]],
+            ["role": "assistant", "content": "", "tool_calls": [["id": "c1", "function": ["name": "read_file", "arguments": ["path": "App.swift"]]]]],
+            ["role": "tool", "tool_call_id": "c1", "content": "struct App {}"]
+        ])
+        let hasVisionPart = (converted[0]["content"] as? [[String: Any]])?.count == 2
+        let hasToolCallStr = ((converted[1]["tool_calls"] as? [[String: Any]])?.first?["function"] as? [String: Any])?["arguments"] is String
+        let hasToolRole = (converted[2]["role"] as? String) == "tool" && (converted[2]["tool_call_id"] as? String) == "c1"
+        check(hasVisionPart && hasToolCallStr && hasToolRole, "OpenAI-compatible vision & tool-call message conversion")
+
+        try ProviderKeyStore.saveAll([.gemini: "test-free-key"])
+        let loadedKeys = ProviderKeyStore.loadAll()
+        let attrs = try FileManager.default.attributesOfItem(atPath: dataFolder.appending(path: "provider-keys.json").path)
+        let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue
+        check(loadedKeys[.gemini] == "test-free-key" && perms == 0o600, "ProviderKeyStore saves keys with 0600 permissions")
+
+        let liveFree = await CloudClient.fetchOpenRouterFreeModels()
+        print("Live OpenRouter free models discovered:", liveFree.count)
+        check(liveFree.count >= 5 && liveFree.allSatisfy { $0.provider == .openrouter }, "live OpenRouter $0.00 free catalog discovery")
+
+        // 9. Everyday AI 2.5 power features: project rules, snippet runner (pass + fail), multi-file turn undo, Quick-Ask promote
+        let rulesFile = ws.appending(path: "AGENTS.md")
+        try "Always prefer value types and write unit tests.\n".write(to: rulesFile, atomically: true, encoding: .utf8)
+        let loadedRules = WorkspaceTools.loadProjectRules(in: ws)
+        check(loadedRules?.filename == "AGENTS.md" && loadedRules?.content.contains("value types") == true, "auto-load project rules (AGENTS.md)")
+
+        let pyPass = await WorkspaceTools.runCodeSnippet(code: "print(6 * 7)", language: "python", in: ws)
+        check(pyPass.exitCode == 0 && pyPass.output.contains("42"), "Right-pane code runner executes Python (exit 0)")
+
+        let pyFail = await WorkspaceTools.runCodeSnippet(code: "raise RuntimeError('boom_trace')", language: "python", in: ws)
+        check(pyFail.exitCode != 0 && pyFail.output.contains("boom_trace"), "Right-pane code runner captures error trace for AI fix")
+
+        // Multi-file Turn-Level Undo (edit existing file + create new file -> undo whole turn restores both!)
+        d.setWorkspace(ws)
+        let extraFile = ws.appending(path: "NewHelper.swift")
+        let editA = WorkspaceTools.prepareToolCall(id: "u1", name: "edit_file", arguments: ["path": "Calculator.swift", "old_text": "COBALT-99", "new_text": "TEMP-00"], workspaceRoot: ws, autoApproveEdits: true)
+        try WorkspaceTools.commitFileWrite(targetURL: editA.targetURL!, content: editA.pendingNewContent!)
+        var actA = editA.activity; actA.status = .completed
+
+        let editB = WorkspaceTools.prepareToolCall(id: "u2", name: "write_file", arguments: ["path": "NewHelper.swift", "content": "struct Helper {}\n"], workspaceRoot: ws, autoApproveEdits: true)
+        try WorkspaceTools.commitFileWrite(targetURL: editB.targetURL!, content: editB.pendingNewContent!)
+        var actB = editB.activity; actB.status = .completed
+
+        let turnMsg = Message(role: "assistant", content: "Updated files.", toolCalls: [actA, actB])
+        d.chats[d.index].messages.append(turnMsg)
+        check(d.undoableFileCount(for: turnMsg) == 2, "turn checkpoint tracks 2 modified files")
+        d.undoWholeTurn(messageID: turnMsg.id)
+        let restoredCalc = try String(contentsOf: swiftFile, encoding: .utf8)
+        check(restoredCalc.contains("COBALT-99") && !FileManager.default.fileExists(atPath: extraFile.path), "undoWholeTurn restores edited files and removes newly created files")
+
+        // Quick-Ask promote to full chat
+        let beforeCount = d.chats.count
+        d.promoteQuickAsk(prompt: "What is Swift?", answer: "A fast compiled language.", thinking: nil, modelName: "Test")
+        check(d.chats.count == beforeCount + 1 && d.chats[0].messages.count == 2, "Menu Bar Quick-Ask promotes into full chat thread")
+
+        // 10. Everyday AI 3.0 flagship checks: RepoMap, Updater semver, Mini-IDE save & askAboutSelection, Live stdio MCP server!
+        let rmap = RepoMap.build(in: ws)
+        let symHit = RepoMap.search(query: "Calculator", in: rmap)
+        check(rmap.symbols.count >= 2 && symHit.contains("Calculator.swift:1") && rmap.compactSummary.contains("add:3"), "RepoMap indexes Swift symbols & find_symbol search")
+
+        check(AppUpdater.compareVersions("2.5", "3.0") == .orderedAscending && AppUpdater.compareVersions("3.0", "3.0.0") == .orderedSame && AppUpdater.compareVersions("3.1", "3.0") == .orderedDescending, "AppUpdater semver comparison")
+
+        d.setWorkspace(ws)
+        d.saveEditedWorkspaceFile(relativePath: "MiniEdit.swift", content: "let edited = true\n")
+        let savedMini = try String(contentsOf: ws.appending(path: "MiniEdit.swift"), encoding: .utf8)
+        d.prompt = ""
+        d.askAboutSelection(filePath: "MiniEdit.swift", startLine: 1, endLine: 1, selectedCode: "let edited = true")
+        check(savedMini == "let edited = true\n" && d.prompt.contains("MiniEdit.swift:1") && d.prompt.contains("let edited = true"), "Right-Pane Mini-IDE save & Ask AI About Selection")
+
+        // Live end-to-end JSON-RPC 2.0 stdio MCP server test
+        let mcpScript = ws.appending(path: "mock_mcp.py")
+        let pyServer = """
+        import json, sys
+        for raw in sys.stdin:
+            req = json.loads(raw)
+            mid = req.get("id")
+            method = req.get("method")
+            if method == "initialize":
+                resp = {"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "mock", "version": "1.0"}}}
+            elif method == "tools/list":
+                resp = {"jsonrpc": "2.0", "id": mid, "result": {"tools": [{"name": "multiply", "description": "Multiply two ints", "inputSchema": {"type": "object", "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}}}}]}}
+            elif method == "tools/call":
+                args = req["params"]["arguments"]
+                val = args["a"] * args["b"]
+                resp = {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": str(val)}]}}
+            else:
+                continue
+            sys.stdout.write(json.dumps(resp) + "\\n")
+            sys.stdout.flush()
+        """
+        try pyServer.write(to: mcpScript, atomically: true, encoding: .utf8)
+        let pyBin = FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/python3") ? "/opt/homebrew/bin/python3" : "/usr/bin/python3"
+        let hub = MCPHub()
+        let mcpRes = hub.reload(configs: [MCPServerConfig(name: "calc", command: pyBin, args: ["-u", mcpScript.path], enabled: true)])
+        let mcpCallOut = try hub.invoke(namespacedName: "mcp__calc__multiply", arguments: ["a": 6, "b": 7])
+        hub.disconnectAll()
+        check(mcpRes.statuses.first?.connected == true && mcpRes.tools.first?.namespacedName == "mcp__calc__multiply" && mcpCallOut == "42", "Live stdio MCP JSON-RPC 2.0 handshake, tools/list & tools/call")
+
+        // 11. LambDa 3.1 checks: Stateful Terminal persistent cd + ANSI renderer + Everyday Mode default repo
+        let ansiAttr = ANSIRenderer.render("\u{001B}[32mPASS\u{001B}[0m ok")
+        check(String(ansiAttr.characters) == "PASS ok" && ANSIRenderer.strip("\u{001B}[31mERR\u{001B}[0m") == "ERR", "ANSIRenderer parses & strips ANSI color codes")
+
+        let subDir = ws.appending(path: "subdir")
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        let term = StatefulTerminal()
+        term.syncWorkspace(ws)
+        term.input = "cd subdir && echo inside_sub"
+        term.runCurrentInput()
+        for _ in 0..<40 {
+            if !term.running { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        check(term.cwd.lastPathComponent == "subdir" && term.entries.last?.output.contains("inside_sub") == true && term.entries.last?.exitCode == 0, "StatefulTerminal persists cd across commands")
+
+        check(AppSettings().updateGitHubRepo == "TheLambeosaurus/LambDa", "Default GitHub update repo wired to TheLambeosaurus/LambDa")
+
+        print("CodingQA Total", count, "failures", errors)
+        if errors > 0 { exit(1) }
+    }
+}
