@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 
 struct Main: View {
     @ObservedObject var d = Desk.shared
+    @ObservedObject var browser = Desk.shared.browser
     @State private var showLeftSidebar = true
     @State private var isCompactWidth = false
     @State private var showParamsPopover = false
@@ -29,15 +30,20 @@ struct Main: View {
         HSplitView {
             if showLeftSidebar {
                 leftSidebarPane
-                    .frame(minWidth: 150, idealWidth: 215, maxWidth: 300)
+                    .frame(minWidth: 150, idealWidth: 205, maxWidth: 290)
+            }
+
+            if d.settings.showRightPane && d.settings.workbenchOnLeft {
+                InspectorPane(desk: d)
+                    .frame(minWidth: 260, idealWidth: 460, maxWidth: 820)
             }
 
             centerChatPane
-                .frame(minWidth: 260, maxWidth: .infinity)
+                .frame(minWidth: 280, maxWidth: .infinity)
 
-            if d.settings.showRightPane {
+            if d.settings.showRightPane && !d.settings.workbenchOnLeft {
                 InspectorPane(desk: d)
-                    .frame(minWidth: 220, idealWidth: 380, maxWidth: 680)
+                    .frame(minWidth: 260, idealWidth: 460, maxWidth: 820)
             }
         }
         .frame(minWidth: 320, minHeight: 380)
@@ -357,25 +363,22 @@ struct Main: View {
             if let approval = d.pendingApproval {
                 approvalBanner(approval)
             }
+            if browser.waitingForUserMessage != nil || browser.pendingAction != nil {
+                browserAttentionChatBanner
+            }
             composerArea
         }
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    // MARK: - Quiet Canvas Top Bar (3 Calm Items — Fits Every Window Width!)
-
-    private var hasDrawerContent: Bool {
-        !d.currentChatArtifacts.isEmpty || d.activeWorkspaceURL != nil || d.settings.showRightPane
-    }
+    // MARK: - Quiet Canvas Top Bar (Fits Every Window Width!)
 
     private var centerTopBar: some View {
         HStack(spacing: 8) {
             sidebarToggleButton
             modelPickerMenu(maxTitleWidth: 185)
             Spacer(minLength: 4)
-            if hasDrawerContent {
-                codeDrawerButton
-            }
+            codeDrawerButton
             if !showLeftSidebar {
                 Button {
                     d.start()
@@ -395,28 +398,36 @@ struct Main: View {
     }
 
     private var codeDrawerButton: some View {
-        let count = d.currentChatArtifacts.count
+        let needsAttention = browser.waitingForUserMessage != nil || browser.pendingAction != nil
+        let labelText: String = isCompactWidth
+            ? (d.settings.showRightPane ? "Hide" : "Browser")
+            : (d.settings.showRightPane ? "Hide Pane" : "Browser & Output")
         return Button {
             withAnimation(.easeInOut(duration: 0.16)) { d.settings.showRightPane.toggle() }
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: "sidebar.right")
+                Image(systemName: d.settings.workbenchOnLeft ? "safari" : "sidebar.right")
                     .font(.caption)
-                Text(d.settings.showRightPane ? "Hide" : (count > 0 ? "Code (\(count))" : "Drawer"))
+                Text(labelText)
                     .font(.system(size: 11.5, weight: .medium))
+                if needsAttention {
+                    Circle().fill(Color.orange).frame(width: 6, height: 6)
+                }
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 4.5)
             .background(
-                d.settings.showRightPane ? Color.teal.opacity(0.14) : Color.primary.opacity(0.055),
+                needsAttention
+                    ? Color.orange.opacity(0.16)
+                    : (d.settings.showRightPane ? Color.teal.opacity(0.14) : Color.primary.opacity(0.055)),
                 in: Capsule()
             )
-            .foregroundStyle(d.settings.showRightPane ? Color.teal : Color.secondary)
+            .foregroundStyle(needsAttention ? Color.orange : (d.settings.showRightPane ? Color.teal : Color.secondary))
         }
         .buttonStyle(.plain)
         .fixedSize()
         .keyboardShortcut("\\")
-        .help("Toggle Code & Output Drawer (⌘\\)")
+        .help("Toggle Browser & Research Output Pane (⌘\\)")
     }
 
     private var sidebarToggleButton: some View {
@@ -432,12 +443,12 @@ struct Main: View {
     }
 
     private func adaptLayout(for width: CGFloat) {
-        let compact = width < 520
+        let compact = width < 540
         if isCompactWidth != compact { isCompactWidth = compact }
-        if width < 520 {
+        if width < 540 {
             if showLeftSidebar { showLeftSidebar = false }
             if d.settings.showRightPane { d.settings.showRightPane = false }
-        } else if width < 740 && showLeftSidebar && d.settings.showRightPane {
+        } else if width < 860 && showLeftSidebar && d.settings.showRightPane {
             showLeftSidebar = false
         }
     }
@@ -902,10 +913,13 @@ struct Main: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    Text(verbatim: msg.content)
-                        .font(.system(size: 14.5))
-                        .lineSpacing(3.5)
-                        .textSelection(.enabled)
+                    SelectableRichTextView(
+                        attributedText: MarkdownAttributedBuilder.buildPlainUserText(msg.content),
+                        signature: msg.content.hashValue,
+                        wrapsLines: true,
+                        fitContentWidth: true,
+                        onOpenLink: { d.openURLInBrowser($0) }
+                    )
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
@@ -983,7 +997,9 @@ struct Main: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(Array(refs.enumerated()), id: \.offset) { i, ref in
-                            Link(destination: ref.url) {
+                            Button {
+                                d.openURLInBrowser(ref.url)
+                            } label: {
                                 HStack(spacing: 4) {
                                     Text("[\(i + 1)]").fontWeight(.semibold).foregroundStyle(.teal)
                                     Text(ref.url.host() ?? ref.title).lineLimit(1)
@@ -993,16 +1009,21 @@ struct Main: View {
                                 .padding(.vertical, 4)
                                 .background(Color.primary.opacity(0.05), in: Capsule())
                             }
-                            .help("\(ref.title)\n\(ref.url.absoluteString)")
+                            .buttonStyle(.plain)
+                            .help("Open \(ref.title) in LambDa Browser\n\(ref.url.absoluteString)")
                         }
                     }
                 }
             }
 
             // Rich Markdown Body directly on the Quiet Canvas
-            MarkdownView(text: msg.content) { lang, filename, code in
-                focusCodeInRightPane(messageID: msg.id, language: lang, filename: filename, code: code)
-            }
+            MarkdownView(
+                text: msg.content,
+                onOpenURL: { d.openURLInBrowser($0) },
+                onOpenCodeInOutput: { lang, filename, code in
+                    focusCodeInRightPane(messageID: msg.id, language: lang, filename: filename, code: code)
+                }
+            )
 
             // Quiet Bottom Action Strip
             HStack(spacing: 14) {
@@ -1064,10 +1085,14 @@ struct Main: View {
             }
 
             if !d.draft.isEmpty {
-                MarkdownView(text: d.draft) { _, _, _ in
-                    d.inspectorTab = .output
-                    d.settings.showRightPane = true
-                }
+                MarkdownView(
+                    text: d.draft,
+                    onOpenURL: { d.openURLInBrowser($0) },
+                    onOpenCodeInOutput: { _, _, _ in
+                        d.inspectorTab = .output
+                        d.settings.showRightPane = true
+                    }
+                )
             }
         }
         .padding(.vertical, 4)
@@ -1075,7 +1100,9 @@ struct Main: View {
 
     private func inlineToolPill(_ tool: ToolActivity) -> some View {
         Button {
-            if tool.unifiedDiff != nil || tool.name == "run_command" {
+            if AgentBrowserController.toolNames.contains(tool.name) {
+                d.inspectorTab = .browser
+            } else if tool.unifiedDiff != nil || tool.name == "run_command" || tool.name == "web_search" || tool.name == "fetch_url" {
                 d.selectedArtifactID = "tool-\(tool.id)"
                 d.inspectorTab = .output
             } else {
@@ -1084,7 +1111,17 @@ struct Main: View {
             d.settings.showRightPane = true
         } label: {
             HStack(spacing: 7) {
-                if tool.name == "web_search" || tool.name == "fetch_url" {
+                if AgentBrowserController.toolNames.contains(tool.name) {
+                    if tool.status == .running {
+                        ProgressView().controlSize(.mini)
+                    } else if tool.status == .pendingApproval {
+                        Image(systemName: "person.badge.key.fill").foregroundStyle(.orange).font(.caption)
+                    } else {
+                        Image(systemName: tool.status == .completed ? "safari.fill" : "exclamationmark.circle")
+                            .foregroundStyle(tool.status == .completed ? .teal : .orange)
+                            .font(.caption)
+                    }
+                } else if tool.name == "web_search" || tool.name == "fetch_url" {
                     if tool.status == .running {
                         ProgressView().controlSize(.mini)
                     } else {
@@ -1186,6 +1223,72 @@ struct Main: View {
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.orange.opacity(0.45), lineWidth: 1.2))
         .padding(.horizontal, 18)
         .padding(.bottom, 6)
+    }
+
+    @ViewBuilder
+    private var browserAttentionChatBanner: some View {
+        if let waitMsg = browser.waitingForUserMessage {
+            HStack(spacing: 10) {
+                Image(systemName: "person.badge.key.fill").foregroundStyle(.teal)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Action needed in Browser pane")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text(waitMsg)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer()
+                if !d.settings.showRightPane || d.inspectorTab != .browser {
+                    Button("Show Browser") {
+                        d.inspectorTab = .browser
+                        d.settings.showRightPane = true
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                Button("Continue") {
+                    browser.resolveUserWait(.proceed)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.teal)
+                .controlSize(.small)
+            }
+            .padding(10)
+            .background(Color.teal.opacity(0.10), in: RoundedRectangle(cornerRadius: 11))
+            .overlay(RoundedRectangle(cornerRadius: 11).stroke(Color.teal.opacity(0.35), lineWidth: 1))
+            .padding(.horizontal, 18)
+            .padding(.bottom, 6)
+        } else if let act = browser.pendingAction {
+            HStack(spacing: 10) {
+                Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(act.actionTitle)
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("\(act.targetDescription) (\(act.host))")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer()
+                Button("Approve") {
+                    browser.resolvePendingAction(approved: true)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.teal)
+                .controlSize(.small)
+                Button("Reject", role: .destructive) {
+                    browser.resolvePendingAction(approved: false)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            .padding(10)
+            .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 11))
+            .overlay(RoundedRectangle(cornerRadius: 11).stroke(Color.orange.opacity(0.4), lineWidth: 1))
+            .padding(.horizontal, 18)
+            .padding(.bottom, 6)
+        }
     }
 
     // MARK: - Quiet Canvas Composer (Single + Menu · Clean Pill)
@@ -1791,7 +1894,7 @@ struct ThinkingDisclosureView: View {
         Window("LambDa", id: "main") {
             Main()
         }
-        .defaultSize(width: 1280, height: 800)
+        .defaultSize(width: 1380, height: 840)
         .windowResizability(.contentMinSize)
 
         MenuBarExtra("LambDa", systemImage: "sparkles.rectangle.stack") {

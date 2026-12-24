@@ -393,28 +393,369 @@ enum SyntaxHighlighter {
     }
 }
 
+// MARK: - Native AppKit Selectable Rich Text (Full Multi-Paragraph Drag-Select & Copy)
+
+private enum MarkdownSegment: Identifiable {
+    case prose(id: Int, blocks: [MarkdownBlock])
+    case code(id: Int, language: String, filename: String?, code: String)
+    case table(id: Int, headers: [String], rows: [[String]])
+
+    var id: Int {
+        switch self {
+        case .prose(let i, _), .code(let i, _, _, _), .table(let i, _, _):
+            return i
+        }
+    }
+}
+
+enum MarkdownAttributedBuilder {
+    static func buildProse(from blocks: [MarkdownBlock]) -> NSAttributedString {
+        let result = NSMutableAttributedString()
+        for (idx, block) in blocks.enumerated() {
+            if idx > 0 {
+                result.append(NSAttributedString(string: "\n"))
+            }
+            switch block {
+            case .heading(let level, let text, _):
+                let size: CGFloat = switch level {
+                case 1: 20
+                case 2: 17.5
+                case 3: 15.5
+                default: 14.5
+                }
+                let weight: NSFont.Weight = level == 1 ? .bold : .semibold
+                let para = NSMutableParagraphStyle()
+                para.paragraphSpacingBefore = idx == 0 ? 0 : (level <= 2 ? 12 : 8)
+                para.paragraphSpacing = 5
+                para.lineSpacing = 2
+                result.append(renderInline(text, fontSize: size, baseWeight: weight, color: .labelColor, paragraphStyle: para))
+
+            case .paragraph(let text, _):
+                let para = NSMutableParagraphStyle()
+                para.paragraphSpacing = 8
+                para.lineSpacing = 4
+                result.append(renderInline(text, fontSize: 14.5, baseWeight: .regular, color: .labelColor, paragraphStyle: para))
+
+            case .blockquote(let text, _):
+                let para = NSMutableParagraphStyle()
+                para.firstLineHeadIndent = 14
+                para.headIndent = 14
+                para.paragraphSpacing = 8
+                para.lineSpacing = 3.5
+                let prefixed = "▎ " + text.replacingOccurrences(of: "\n", with: "\n▎ ")
+                result.append(renderInline(prefixed, fontSize: 14, baseWeight: .regular, color: .secondaryLabelColor, paragraphStyle: para))
+
+            case .list(let ordered, let items, _):
+                for (itemIdx, item) in items.enumerated() {
+                    if itemIdx > 0 {
+                        result.append(NSAttributedString(string: "\n"))
+                    }
+                    let para = NSMutableParagraphStyle()
+                    para.firstLineHeadIndent = 6
+                    para.headIndent = ordered ? 28 : 22
+                    para.paragraphSpacing = (itemIdx == items.count - 1) ? 8 : 4
+                    para.lineSpacing = 3.5
+
+                    let bulletStr = ordered ? "\(itemIdx + 1).  " : "•  "
+                    let bulletFont: NSFont = ordered
+                        ? NSFont.monospacedSystemFont(ofSize: 13.5, weight: .semibold)
+                        : NSFont.systemFont(ofSize: 14.5, weight: .bold)
+                    result.append(NSAttributedString(string: bulletStr, attributes: [
+                        .font: bulletFont,
+                        .foregroundColor: NSColor.systemTeal,
+                        .paragraphStyle: para
+                    ]))
+                    result.append(renderInline(item, fontSize: 14.5, baseWeight: .regular, color: .labelColor, paragraphStyle: para))
+                }
+
+            case .divider:
+                let para = NSMutableParagraphStyle()
+                para.paragraphSpacingBefore = 4
+                para.paragraphSpacing = 8
+                result.append(NSAttributedString(string: "────────────────────────", attributes: [
+                    .font: NSFont.systemFont(ofSize: 11),
+                    .foregroundColor: NSColor.separatorColor,
+                    .paragraphStyle: para
+                ]))
+
+            case .code, .table:
+                break
+            }
+        }
+        return result
+    }
+
+    static func buildPlainUserText(_ text: String, fontSize: CGFloat = 14.5) -> NSAttributedString {
+        let para = NSMutableParagraphStyle()
+        para.lineSpacing = 3.5
+        let ns = NSMutableAttributedString(string: text, attributes: [
+            .font: NSFont.systemFont(ofSize: fontSize, weight: .regular),
+            .foregroundColor: NSColor.labelColor,
+            .paragraphStyle: para
+        ])
+        if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
+            let full = NSRange(location: 0, length: (text as NSString).length)
+            for match in detector.matches(in: text, range: full) {
+                if let url = match.url, url.scheme == "http" || url.scheme == "https" {
+                    ns.addAttributes([
+                        .link: url,
+                        .foregroundColor: NSColor.systemTeal,
+                        .underlineStyle: NSUnderlineStyle.single.rawValue
+                    ], range: match.range)
+                }
+            }
+        }
+        return ns
+    }
+
+    static func renderInline(
+        _ raw: String,
+        fontSize: CGFloat,
+        baseWeight: NSFont.Weight,
+        color: NSColor,
+        paragraphStyle: NSParagraphStyle
+    ) -> NSAttributedString {
+        let baseFont = NSFont.systemFont(ofSize: fontSize, weight: baseWeight)
+        guard let parsed = try? AttributedString(
+            markdown: raw,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) else {
+            return NSAttributedString(string: raw, attributes: [
+                .font: baseFont,
+                .foregroundColor: color,
+                .paragraphStyle: paragraphStyle
+            ])
+        }
+
+        let out = NSMutableAttributedString()
+        for run in parsed.runs {
+            let slice = String(parsed[run.range].characters)
+            var attrs: [NSAttributedString.Key: Any] = [
+                .font: baseFont,
+                .foregroundColor: color,
+                .paragraphStyle: paragraphStyle
+            ]
+
+            let intent = run.inlinePresentationIntent ?? []
+            if intent.contains(.code) {
+                attrs[.font] = NSFont.monospacedSystemFont(ofSize: max(11.5, fontSize - 1.5), weight: .medium)
+                attrs[.backgroundColor] = NSColor.labelColor.withAlphaComponent(0.07)
+            } else {
+                var font = baseFont
+                if intent.contains(.stronglyEmphasized) {
+                    font = NSFont.systemFont(ofSize: fontSize, weight: .bold)
+                }
+                if intent.contains(.emphasized) {
+                    font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+                }
+                attrs[.font] = font
+            }
+
+            if intent.contains(.strikethrough) {
+                attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+            }
+
+            if let link = run.link {
+                attrs[.link] = link
+                attrs[.foregroundColor] = NSColor.systemTeal
+                attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+            }
+
+            out.append(NSAttributedString(string: slice, attributes: attrs))
+        }
+
+        // Also linkify bare https:// URLs that weren't wrapped in markdown link syntax
+        if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
+            let str = out.string
+            let full = NSRange(location: 0, length: (str as NSString).length)
+            for match in detector.matches(in: str, range: full) {
+                guard let url = match.url, url.scheme == "http" || url.scheme == "https" else { continue }
+                if out.attribute(.link, at: match.range.location, effectiveRange: nil) == nil {
+                    out.addAttributes([
+                        .link: url,
+                        .foregroundColor: NSColor.systemTeal,
+                        .underlineStyle: NSUnderlineStyle.single.rawValue
+                    ], range: match.range)
+                }
+            }
+        }
+        return out
+    }
+}
+
+final class SelectableNSTextView: NSTextView {
+    var wrapsToBounds: Bool = true
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        super.mouseDown(with: event)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if wrapsToBounds, newSize.width > 10, let tc = textContainer {
+            if abs(tc.containerSize.width - newSize.width) > 0.5 {
+                tc.containerSize = NSSize(width: newSize.width, height: CGFloat.greatestFiniteMagnitude)
+                layoutManager?.ensureLayout(for: tc)
+            }
+        }
+    }
+}
+
+struct SelectableRichTextView: NSViewRepresentable {
+    let attributedText: NSAttributedString
+    let signature: Int
+    var wrapsLines: Bool = true
+    var fitContentWidth: Bool = false
+    var onOpenLink: ((URL) -> Void)? = nil
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onOpenLink: onOpenLink)
+    }
+
+    func makeNSView(context: Context) -> SelectableNSTextView {
+        let tv = SelectableNSTextView()
+        tv.wrapsToBounds = wrapsLines
+        tv.clipsToBounds = true
+        tv.isEditable = false
+        tv.isSelectable = true
+        tv.drawsBackground = false
+        tv.isRichText = true
+        tv.importsGraphics = false
+        tv.allowsUndo = false
+        tv.isAutomaticLinkDetectionEnabled = false
+        tv.isVerticallyResizable = false
+        tv.isHorizontallyResizable = !wrapsLines
+        tv.textContainerInset = .zero
+        tv.textContainer?.lineFragmentPadding = 0
+        tv.textContainer?.widthTracksTextView = wrapsLines
+        tv.textContainer?.lineBreakMode = .byWordWrapping
+        tv.textContainer?.containerSize = NSSize(
+            width: wrapsLines ? 340 : CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        tv.linkTextAttributes = [
+            .foregroundColor: NSColor.systemTeal,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .cursor: NSCursor.pointingHand
+        ]
+        tv.delegate = context.coordinator
+        tv.textStorage?.setAttributedString(attributedText)
+        context.coordinator.lastSignature = signature
+        return tv
+    }
+
+    func updateNSView(_ tv: SelectableNSTextView, context: Context) {
+        context.coordinator.onOpenLink = onOpenLink
+        if context.coordinator.lastSignature != signature {
+            let prevSelection = tv.selectedRange()
+            tv.textStorage?.setAttributedString(attributedText)
+            context.coordinator.lastSignature = signature
+            if prevSelection.length > 0 && NSMaxRange(prevSelection) <= (tv.textStorage?.length ?? 0) {
+                tv.setSelectedRange(prevSelection)
+            }
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: SelectableNSTextView, context: Context) -> CGSize? {
+        guard let tc = nsView.textContainer, let lm = nsView.layoutManager else { return nil }
+        if wrapsLines {
+            let maxW = max(60, proposal.width ?? 420)
+            tc.containerSize = NSSize(width: maxW, height: CGFloat.greatestFiniteMagnitude)
+            lm.ensureLayout(for: tc)
+            let rect = lm.usedRect(for: tc)
+            let finalW = fitContentWidth ? min(maxW, max(24, ceil(rect.width) + 4)) : maxW
+            if abs(tc.containerSize.width - finalW) > 0.5 {
+                tc.containerSize = NSSize(width: finalW, height: CGFloat.greatestFiniteMagnitude)
+                lm.ensureLayout(for: tc)
+            }
+            let finalRect = lm.usedRect(for: tc)
+            return CGSize(width: finalW, height: max(18, ceil(finalRect.height) + 2))
+        } else {
+            tc.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+            lm.ensureLayout(for: tc)
+            let rect = lm.usedRect(for: tc)
+            let minW = proposal.width ?? 0
+            return CGSize(width: max(minW, ceil(rect.width) + 4), height: max(18, ceil(rect.height) + 2))
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var lastSignature: Int = 0
+        var onOpenLink: ((URL) -> Void)?
+
+        init(onOpenLink: ((URL) -> Void)?) {
+            self.onOpenLink = onOpenLink
+        }
+
+        func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+            let url: URL?
+            if let u = link as? URL { url = u }
+            else if let s = link as? String { url = URL(string: s) }
+            else { url = nil }
+            guard let url else { return false }
+            if let onOpenLink {
+                onOpenLink(url)
+            } else {
+                NSWorkspace.shared.open(url)
+            }
+            return true
+        }
+    }
+}
+
 // MARK: - SwiftUI Rich Markdown Renderer
 
 struct MarkdownView: View {
     let text: String
+    var onOpenURL: ((URL) -> Void)? = nil
     var onOpenCodeInOutput: ((String, String?, String) -> Void)? = nil
 
-    var body: some View {
+    private var segments: [MarkdownSegment] {
         let blocks = MarkdownParser.parse(text)
+        var out: [MarkdownSegment] = []
+        var pendingProse: [MarkdownBlock] = []
+        var segIdx = 0
+
+        func flushProse() {
+            guard !pendingProse.isEmpty else { return }
+            out.append(.prose(id: segIdx, blocks: pendingProse))
+            segIdx += 1
+            pendingProse.removeAll()
+        }
+
+        for block in blocks {
+            switch block {
+            case .code(let lang, let filename, let code, _):
+                flushProse()
+                out.append(.code(id: segIdx, language: lang, filename: filename, code: code))
+                segIdx += 1
+            case .table(let headers, let rows, _):
+                flushProse()
+                out.append(.table(id: segIdx, headers: headers, rows: rows))
+                segIdx += 1
+            default:
+                pendingProse.append(block)
+            }
+        }
+        flushProse()
+        return out
+    }
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(blocks) { block in
-                switch block {
-                case .heading(let level, let content, _):
-                    inlineText(content)
-                        .font(headingFont(level))
-                        .padding(.top, level <= 2 ? 6 : 2)
+            ForEach(segments) { seg in
+                switch seg {
+                case .prose(_, let proseBlocks):
+                    let attr = MarkdownAttributedBuilder.buildProse(from: proseBlocks)
+                    SelectableRichTextView(
+                        attributedText: attr,
+                        signature: proseBlocks.hashValue,
+                        wrapsLines: true,
+                        onOpenLink: onOpenURL
+                    )
 
-                case .paragraph(let content, _):
-                    inlineText(content)
-                        .font(.system(size: 14.5))
-                        .lineSpacing(4)
-
-                case .code(let lang, let filename, let code, _):
+                case .code(_, let lang, let filename, let code):
                     CodeBlockCard(
                         language: lang,
                         filename: filename,
@@ -422,34 +763,7 @@ struct MarkdownView: View {
                         onOpenInOutput: onOpenCodeInOutput
                     )
 
-                case .blockquote(let content, _):
-                    HStack(alignment: .top, spacing: 10) {
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(Color.teal.opacity(0.65))
-                            .frame(width: 3)
-                        inlineText(content)
-                            .font(.system(size: 14))
-                            .foregroundStyle(.secondary)
-                            .lineSpacing(3)
-                    }
-                    .padding(.vertical, 2)
-
-                case .list(let ordered, let items, _):
-                    VStack(alignment: .leading, spacing: 5) {
-                        ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Text(ordered ? "\(idx + 1)." : "•")
-                                    .font(.system(size: 14, weight: .semibold, design: ordered ? .monospaced : .default))
-                                    .foregroundStyle(.teal)
-                                    .frame(minWidth: ordered ? 20 : 10, alignment: .trailing)
-                                inlineText(item)
-                                    .font(.system(size: 14.5))
-                                    .lineSpacing(3)
-                            }
-                        }
-                    }
-
-                case .table(let headers, let rows, _):
+                case .table(_, let headers, let rows):
                     ScrollView(.horizontal, showsIndicators: true) {
                         VStack(alignment: .leading, spacing: 0) {
                             HStack(spacing: 0) {
@@ -480,21 +794,9 @@ struct MarkdownView: View {
                         .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.12), lineWidth: 1))
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                     }
-
-                case .divider:
-                    Divider().padding(.vertical, 4)
+                    .textSelection(.enabled)
                 }
             }
-        }
-        .textSelection(.enabled)
-    }
-
-    private func headingFont(_ level: Int) -> Font {
-        switch level {
-        case 1: return .system(size: 20, weight: .bold)
-        case 2: return .system(size: 17.5, weight: .semibold)
-        case 3: return .system(size: 15.5, weight: .semibold)
-        default: return .system(size: 14.5, weight: .semibold)
         }
     }
 
@@ -515,6 +817,16 @@ struct CodeBlockCard: View {
     let code: String
     var onOpenInOutput: ((String, String?, String) -> Void)? = nil
     @State private var copied = false
+
+    private var highlightedNS: NSAttributedString {
+        let highlighted = NSMutableAttributedString(SyntaxHighlighter.highlight(code, language: language))
+        let para = NSMutableParagraphStyle()
+        para.lineSpacing = 3
+        let full = NSRange(location: 0, length: highlighted.length)
+        highlighted.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular), range: full)
+        highlighted.addAttribute(.paragraphStyle, value: para, range: full)
+        return highlighted
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -544,7 +856,7 @@ struct CodeBlockCard: View {
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.teal)
-                    .help("Inspect or run in right Code Drawer")
+                    .help("Inspect or run in Workbench Output")
                 }
                 Button {
                     NSPasteboard.general.clearContents()
@@ -565,11 +877,12 @@ struct CodeBlockCard: View {
             Divider()
 
             ScrollView(.horizontal, showsIndicators: true) {
-                Text(SyntaxHighlighter.highlight(code, language: language))
-                    .font(.system(size: 12.5, design: .monospaced))
-                    .lineSpacing(3)
-                    .padding(12)
-                    .textSelection(.enabled)
+                SelectableRichTextView(
+                    attributedText: highlightedNS,
+                    signature: code.hashValue ^ language.hashValue,
+                    wrapsLines: false
+                )
+                .padding(12)
             }
         }
         .background(Color(nsColor: .textBackgroundColor).opacity(0.75))

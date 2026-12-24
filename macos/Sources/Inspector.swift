@@ -47,6 +47,12 @@ struct OfflineHTMLPreview: NSViewRepresentable {
 
 struct InspectorPane: View {
     @ObservedObject var desk: Desk
+    @ObservedObject var browser: AgentBrowserController
+
+    init(desk: Desk) {
+        self.desk = desk
+        self.browser = desk.browser
+    }
     @State private var fileFilter = ""
     @State private var selectedGitPath: String? = nil
     @State private var previewMode = false
@@ -65,22 +71,41 @@ struct InspectorPane: View {
     var body: some View {
         VStack(spacing: 0) {
             // Responsive Top Tab Strip — NEVER cuts off text at any width!
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 4) {
-                    tabButton(.output, icon: "sparkles.rectangle.stack", badge: desk.currentChatArtifacts.count, compact: false)
-                    tabButton(.changes, icon: "arrow.triangle.branch", badge: desk.gitChanges.count, compact: false)
-                    tabButton(.files, icon: "folder", badge: desk.workspaceFiles.count, compact: false)
-                    tabButton(.terminal, icon: "terminal", badge: desk.currentChatAllToolActivities.count, compact: false)
-                    Spacer(minLength: 0)
-                }
-                ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ViewThatFits(in: .horizontal) {
                     HStack(spacing: 4) {
-                        tabButton(.output, icon: "sparkles.rectangle.stack", badge: desk.currentChatArtifacts.count, compact: true)
-                        tabButton(.changes, icon: "arrow.triangle.branch", badge: desk.gitChanges.count, compact: true)
-                        tabButton(.files, icon: "folder", badge: desk.workspaceFiles.count, compact: true)
-                        tabButton(.terminal, icon: "terminal", badge: desk.currentChatAllToolActivities.count, compact: true)
+                        tabButton(.browser, icon: "safari", badge: browserAttentionBadge, compact: false)
+                        tabButton(.output, icon: "sparkles.rectangle.stack", badge: desk.currentChatArtifacts.count, compact: false)
+                        tabButton(.changes, icon: "arrow.triangle.branch", badge: desk.gitChanges.count, compact: false)
+                        tabButton(.files, icon: "folder", badge: desk.workspaceFiles.count, compact: false)
+                        tabButton(.terminal, icon: "terminal", badge: desk.currentChatAllToolActivities.count, compact: false)
+                        Spacer(minLength: 0)
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4) {
+                            tabButton(.browser, icon: "safari", badge: browserAttentionBadge, compact: true)
+                            tabButton(.output, icon: "sparkles.rectangle.stack", badge: desk.currentChatArtifacts.count, compact: true)
+                            tabButton(.changes, icon: "arrow.triangle.branch", badge: desk.gitChanges.count, compact: true)
+                            tabButton(.files, icon: "folder", badge: desk.workspaceFiles.count, compact: true)
+                            tabButton(.terminal, icon: "terminal", badge: desk.currentChatAllToolActivities.count, compact: true)
+                        }
                     }
                 }
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        desk.settings.workbenchOnLeft.toggle()
+                    }
+                } label: {
+                    Image(systemName: "arrow.left.arrow.right")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .help(desk.settings.workbenchOnLeft ? "Move Browser & Output pane to Right of Chat (Codex layout)" : "Move Browser & Output pane to Left of Chat")
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
@@ -91,6 +116,16 @@ struct InspectorPane: View {
             // Active Tab Content
             Group {
                 switch desk.inspectorTab {
+                case .browser:
+                    AgentBrowserPaneView(
+                        browser: desk.browser,
+                        onAttachScreenshot: { data, name in
+                            desk.attachScreenshotData(data, name: name)
+                        },
+                        onStopAgent: {
+                            desk.cancelCurrentJob()
+                        }
+                    )
                 case .output:
                     outputTabView
                 case .changes:
@@ -103,7 +138,7 @@ struct InspectorPane: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.45))
+        .background(Color(nsColor: .windowBackgroundColor))
         .alert(
             "Write code to \(pendingApply?.path ?? "")?",
             isPresented: Binding(get: { pendingApply != nil }, set: { if !$0 { pendingApply = nil } })
@@ -143,6 +178,11 @@ struct InspectorPane: View {
         .onChange(of: desk.selectedArtifactID) {
             previewMode = false
         }
+    }
+
+    private var browserAttentionBadge: Int {
+        if browser.waitingForUserMessage != nil || browser.pendingAction != nil { return 1 }
+        return 0
     }
 
     private func tabButton(_ tab: InspectorTab, icon: String, badge: Int, compact: Bool) -> some View {
@@ -187,22 +227,33 @@ struct InspectorPane: View {
                 Image(systemName: "rectangle.and.text.magnifyingglass")
                     .font(.system(size: 34))
                     .foregroundStyle(.teal.opacity(0.65))
-                Text("Chat Output")
+                Text("Research & Chat Output")
                     .font(.headline)
-                Text("Generated code blocks, live file diffs, HTML/SVG previews, and command outputs from the current chat appear here automatically.")
+                Text("Web research results, browser snapshots, generated code blocks, live file diffs, HTML/SVG previews, and command outputs appear here automatically.")
                     .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: 260)
-                if desk.activeWorkspaceURL == nil {
+                    .frame(maxWidth: 280)
+                HStack(spacing: 8) {
                     Button {
-                        desk.selectWorkspaceFolder()
+                        desk.inspectorTab = .browser
                     } label: {
-                        Label("Open Project Folder", systemImage: "folder.badge.plus")
+                        Label("Open Live Browser", systemImage: "safari")
                     }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.teal)
                     .controlSize(.regular)
-                    .padding(.top, 4)
+
+                    if desk.activeWorkspaceURL == nil {
+                        Button {
+                            desk.selectWorkspaceFolder()
+                        } label: {
+                            Label("Open Folder", systemImage: "folder.badge.plus")
+                        }
+                        .controlSize(.regular)
+                    }
                 }
+                .padding(.top, 4)
             }
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -503,6 +554,87 @@ struct InspectorPane: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(12)
                         .textSelection(.enabled)
+                }
+            }
+
+        case .research(let query, let output, let sources, _, let status):
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(art.title)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .lineLimit(2)
+                        if !query.isEmpty && query != "{}" {
+                            Text(query)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer()
+                    Button {
+                        desk.inspectorTab = .browser
+                    } label: {
+                        Label("Browser", systemImage: "safari")
+                            .font(.system(size: 11.5))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button {
+                        copyText(output, id: art.id)
+                    } label: {
+                        Label(copiedID == art.id ? "Copied" : "Copy", systemImage: copiedID == art.id ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11.5))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.primary.opacity(0.03))
+
+                if !sources.isEmpty {
+                    Divider()
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(Array(sources.enumerated()), id: \.offset) { idx, src in
+                                Button {
+                                    desk.openURLInBrowser(src.url)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text("[\(idx + 1)]").fontWeight(.semibold).foregroundStyle(.teal)
+                                        Text(src.title.isEmpty ? (src.url.host() ?? src.url.absoluteString) : src.title)
+                                            .lineLimit(1)
+                                            .frame(maxWidth: 180)
+                                    }
+                                    .font(.system(size: 11))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color.primary.opacity(0.06), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .help("Open \(src.url.absoluteString) in LambDa Browser")
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                    }
+                }
+
+                Divider()
+
+                ScrollView {
+                    SelectableRichTextView(
+                        attributedText: MarkdownAttributedBuilder.buildPlainUserText(
+                            output.isEmpty ? (status == .running ? "Searching & inspecting live sources…" : "(no text captured)") : output,
+                            fontSize: 12.5
+                        ),
+                        signature: output.hashValue ^ art.id.hashValue,
+                        wrapsLines: true,
+                        onOpenLink: { desk.openURLInBrowser($0) }
+                    )
+                    .padding(12)
                 }
             }
         }
@@ -920,6 +1052,7 @@ struct InspectorPane: View {
         case .code: return Image(systemName: "chevron.left.forwardslash.chevron.right")
         case .diff: return Image(systemName: "doc.badge.gearshape")
         case .command: return Image(systemName: "terminal")
+        case .research: return Image(systemName: "globe")
         }
     }
 
@@ -930,6 +1063,7 @@ struct InspectorPane: View {
         case .command(_, _, let code, _, _, _):
             if let code { return code == 0 ? .green : .red }
             return .blue
+        case .research: return .blue
         }
     }
 

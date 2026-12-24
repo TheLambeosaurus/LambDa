@@ -4,7 +4,7 @@
 
 **LambDa** is a fast, native SwiftUI AI companion for **macOS** and **iPhone** supporting **private on-device AI** (**Apple On-Device `FoundationModels` / Apple Intelligence** + local **Ollama** models with optional **agentic live web research** via `web_search` & `fetch_url`) alongside **six official free online model providers** (Google Gemini, OpenRouter Free, Groq, GitHub Models, Cerebras, Mistral Free) with clear **Privacy Badges & Guardrails** (Green `Private · On-Device` vs Blue `Free Cloud · No Training` vs Amber `Free Cloud · May Log`).
 
-Designed to serve both **everyday family use** (calm Everyday Mode, large readable text, photo analysis, on-device voice dictation, one-tap Read Aloud, built-in zero-setup Apple On-Device privacy, optional Web Search) and **full-power software engineering** (Codex-style responsive 3-pane workstation shrinking down to `360×400`, local models that can search Stack Overflow/MDN/GitHub/Wikipedia/News AND edit your workspace in the same turn, Repo Map symbol index, editable right-pane Mini-IDE, live code runner + Fix Error, multi-file Undo Turn, Stateful Terminal with ANSI colors, Compare Arena, Menu Bar `⌥Space` Quick-Ask, and local `stdio` MCP servers).
+Designed to serve both **everyday family use** (calm Everyday Mode, large readable selectable text, built-in **Live Agent Browser** with human-in-the-loop sign-in & sensitive-click approval, photo analysis, on-device voice dictation, one-tap Read Aloud, built-in zero-setup Apple On-Device privacy, optional Web Search) and **full-power software engineering** (Codex/Antigravity-style 3-pane workstation shrinking down to `320×380` with dockable left/right Browser & Output workbench, local models that can search Stack Overflow/MDN/GitHub/Wikipedia/News, drive live websites, AND edit your workspace in the same turn, Repo Map symbol index, editable Mini-IDE, live code runner + Fix Error, multi-file Undo Turn, Stateful Terminal with ANSI colors, Compare Arena, Menu Bar `⌥Space` Quick-Ask, and local `stdio` MCP servers).
 
 ## Repository Layout
 
@@ -25,7 +25,7 @@ Designed to serve both **everyday family use** (calm Everyday Mode, large readab
 cd macos
 ./package-dmg.sh
 ```
-Outputs `Dist/LambDa-3.6.dmg`, `Dist/LambDa-3.6.zip`, and installs `~/Applications/LambDa.app`.
+Outputs `Dist/LambDa-3.7.dmg`, `Dist/LambDa-3.7.zip`, and installs `~/Applications/LambDa.app`.
 
 ### iPhone / iPad
 Open `ios/LambDa.xcodeproj` in Xcode (see [`ios/Install on iPhone.md`](ios/Install%20on%20iPhone.md)).

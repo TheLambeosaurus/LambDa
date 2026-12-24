@@ -329,8 +329,9 @@ import AppKit
         print("Local model + web reply:", (webReply?.content ?? "").prefix(160))
         check(usedWebTool && hasWebSource && (webReply?.content.localizedCaseInsensitiveContains("Example Domain") ?? false), "Live local Ollama model (gemma4:12b) uses fetch_url & cites source")
 
-        // 14. LambDa 3.4 & 3.5 regression checks: Quiet Canvas defaults, ANSI cursor strip, cd -, nested untracked git diff, MCP stderr flood, cloud vision fallback
-        check(AppSettings().showRightPane == false, "Quiet Canvas defaults with right Code Drawer collapsed until needed")
+        // 14. LambDa 3.4 - 3.7 regression checks: Workbench pane defaults, ANSI cursor strip, cd -, nested untracked git diff, MCP stderr flood, cloud vision fallback
+        let defaultSet = AppSettings()
+        check(defaultSet.showRightPane == true && defaultSet.workbenchOnLeft == true, "Workbench Browser & Output pane defaults visible on left of Chat")
 
         let cursorClean = String(ANSIRenderer.render("\u{001B}[2K\u{001B}[32mDONE\u{001B}[0m").characters)
         check(cursorClean == "DONE", "ANSIRenderer strips non-color cursor escape codes cleanly")
@@ -427,6 +428,74 @@ import AppKit
             let cjsRun = await WorkspaceTools.runCodeSnippet(code: "const path = require('path'); console.log(path.basename('/a/b.txt'));", language: "javascript", in: secWS)
             check(cjsRun.exitCode == 0 && cjsRun.output.contains("b.txt"), "Code runner executes CommonJS require() JavaScript snippets cleanly")
         }
+
+        // 16. LambDa 3.7 checks: Multi-block selectable prose, v3.6->v3.7 workbench migration, live WKWebView Agent Browser & safety guardrails
+        let multiBlockMD = "## Steps to Refund\n\nFirst paragraph with **bold** and `inlineCode`.\n\n1. Open https://example.com\n2. Choose **Refund** instead of Replacement"
+        let proseBlocks = MarkdownParser.parse(multiBlockMD)
+        let builtProse = MarkdownAttributedBuilder.buildProse(from: proseBlocks)
+        let prosePlain = builtProse.string
+        check(
+            prosePlain.contains("Steps to Refund") && prosePlain.contains("First paragraph") && prosePlain.contains("1.  Open https://example.com") && prosePlain.contains("2.  Choose Refund"),
+            "MarkdownAttributedBuilder combines headings, paragraphs & lists into one continuous selectable NSTextView chunk"
+        )
+
+        let v36JSON = #"{"showRightPane":false,"allowWebSearch":true}"#.data(using: .utf8)!
+        let upgradedSettings = try JSONDecoder().decode(AppSettings.self, from: v36JSON)
+        check(upgradedSettings.showRightPane == true && upgradedSettings.workbenchOnLeft == true && upgradedSettings.didUpgradeWorkbenchV37 == true, "v3.6 settings cleanly upgrade to show Browser & Output pane on left")
+
+        let v37HiddenJSON = #"{"showRightPane":false,"workbenchOnLeft":false,"didUpgradeWorkbenchV37":true}"#.data(using: .utf8)!
+        let keptHidden = try JSONDecoder().decode(AppSettings.self, from: v37HiddenJSON)
+        check(keptHidden.showRightPane == false && keptHidden.workbenchOnLeft == false, "v3.7 respects user's explicit workbench hide & right-dock preference")
+
+        check(AgentBrowserController.toolSchemas.count == 8, "All 8 live Agent Browser tool schemas are registered")
+        check(AgentBrowserController.isSensitiveAction(label: "Return or replace items") && AgentBrowserController.isSensitiveAction(label: "Confirm refund"), "Sensitive browser actions (refund/return) trigger human approval gate")
+        check(!AgentBrowserController.isSensitiveAction(label: "View Order Details"), "Routine navigation clicks do not falsely trigger sensitive gate")
+
+        // Live WKWebView AgentBrowserController test: password redaction + login detection + simulated order refund form interaction
+        let testBrowser = AgentBrowserController()
+        let loginHTML = """
+        <!doctype html><html><head><title>Sign In</title></head><body>
+        <h1>Sign in to your account</h1>
+        <form><input id="em" type="email" placeholder="Email"><input id="pw" type="password" value="supersecret123" placeholder="Password"><button type="submit">Sign In</button></form>
+        </body></html>
+        """
+        await testBrowser.loadHTMLForTesting(loginHTML)
+        let loginSnap = await testBrowser.inspectCurrentPage()
+        check(loginSnap.needsUserAction && !loginSnap.formatted.contains("supersecret123") && loginSnap.formatted.contains("REDACTED"), "AgentBrowser detects sign-in page and redacts password field values")
+        let blockedType = await testBrowser.typeIntoElement(elementID: 2, text: "hack", submit: false)
+        check(!blockedType.ok && blockedType.output.contains("browser_wait_for_user"), "AgentBrowser blocks typing into password fields and enforces user handoff")
+
+        let orderHTML = """
+        <!doctype html><html><head><title>Order Details</title></head><body>
+        <h1>Order #114-1424611-4713835</h1>
+        <select id="reason" aria-label="Return reason"><option value="damaged">Damaged</option><option value="changed">Changed my mind</option></select>
+        <input id="note" type="text" placeholder="Additional comments">
+        <button id="refundBtn" onclick="document.getElementById('status').innerText='REFUND_SELECTED'">Select Refund Instead of Replacement</button>
+        <div id="status">PENDING</div>
+        </body></html>
+        """
+        await testBrowser.loadHTMLForTesting(orderHTML)
+        let orderSnap = await testBrowser.inspectCurrentPage()
+        check(orderSnap.formatted.contains("Select Refund Instead of Replacement") && !orderSnap.needsUserAction, "AgentBrowser inspects interactive order page controls cleanly")
+        let selRes = await testBrowser.selectDropdownOption(elementID: 1, option: "Changed my mind")
+        let typeRes = await testBrowser.typeIntoElement(elementID: 2, text: "Prefer refund please", submit: false)
+        let clickRes = await testBrowser.clickElement(elementID: 3, textFallback: nil, bypassApprovalForTests: true)
+        check(selRes.ok && typeRes.ok && clickRes.ok && clickRes.output.contains("REFUND_SELECTED"), "AgentBrowser selects dropdown, types note, and clicks Refund button cleanly")
+
+        // Research artifacts surface inside Output tab alongside code/diffs
+        let dRes = Desk()
+        dRes.start()
+        let resMsg = Message(
+            role: "assistant",
+            content: "Here is what I found [1].",
+            sources: [Source(title: "Example Docs", url: URL(string: "https://example.com")!)],
+            toolCalls: [ToolActivity(name: "web_search", summary: "Searched web: \"SwiftUI\"", argumentsJSON: "SwiftUI", output: "[1] Example Docs", status: .completed)]
+        )
+        dRes.chats[0].messages.append(resMsg)
+        check(dRes.currentChatArtifacts.contains(where: {
+            if case .research = $0.kind { return true }
+            return false
+        }), "Web research and browser tool outputs appear in the Workbench Output tab")
 
         print("CodingQA Total", count, "failures", errors)
         if errors > 0 { exit(1) }
