@@ -194,7 +194,6 @@ struct Main: View {
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut("n")
-                .disabled(d.running)
 
                 Button {
                     d.openNewProjectThread()
@@ -218,7 +217,6 @@ struct Main: View {
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut("o")
-                .disabled(d.running)
             }
             .padding(.horizontal, 8)
             .padding(.top, 8)
@@ -287,7 +285,6 @@ struct Main: View {
                                         .frame(width: 18, height: 18)
                                 }
                                 .buttonStyle(.plain)
-                                .disabled(d.running)
                                 .help("New thread in \(group.title)")
                             }
                         }
@@ -304,7 +301,6 @@ struct Main: View {
                 }
                 .padding(.bottom, 8)
             }
-            .disabled(d.running)
 
             Divider().opacity(0.6)
 
@@ -431,7 +427,12 @@ struct Main: View {
                         .truncationMode(.tail)
                         .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.82))
                     Spacer(minLength: 4)
-                    if isSelected && d.running {
+                    if d.needsApproval(chatID: chat.id) {
+                        Circle()
+                            .fill(Color.orange)
+                            .frame(width: 7, height: 7)
+                            .help("Waiting for approval in this thread")
+                    } else if d.isRunning(chatID: chat.id) {
                         ProgressView().controlSize(.mini)
                     } else {
                         Text(relativeTime(chat.updatedAt))
@@ -483,6 +484,7 @@ struct Main: View {
             } label: {
                 Label("Delete Chat", systemImage: "trash")
             }
+            .disabled(d.isRunning(chatID: chat.id))
         }
     }
 
@@ -531,7 +533,6 @@ struct Main: View {
                         .frame(width: 24, height: 24)
                 }
                 .buttonStyle(.plain)
-                .disabled(d.running)
                 .help("New thread (⌘N)")
             }
 
@@ -1480,6 +1481,15 @@ struct Main: View {
                         .foregroundStyle(.orange)
                         .lineLimit(3)
                     Spacer()
+                    if !d.running, let fallback = d.nextFallbackModel() {
+                        Button("Retry on \(fallback.label.prefix(24))") {
+                            d.retryOnFallbackModel(fallback.id)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .fixedSize()
+                        .help("Switch to \(fallback.label) and retry your message")
+                    }
                     Button { d.problem = "" } label: {
                         Image(systemName: "xmark").font(.caption2)
                     }
@@ -1937,7 +1947,7 @@ struct Main: View {
             }
         } label: {
             HStack(spacing: 6) {
-                if let b64 = att.imageBase64, let data = Data(base64Encoded: b64), let img = NSImage(data: data) {
+                if let b64 = att.resolvedImageBase64, let data = Data(base64Encoded: b64), let img = NSImage(data: data) {
                     Image(nsImage: img)
                         .resizable()
                         .scaledToFill()

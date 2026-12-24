@@ -502,6 +502,207 @@ import AppKit
             return false
         }), "Web research and browser tool outputs appear in the Workbench Output tab")
 
+        // 17. LambDa 4.0 Reliability & Failure-Injection Suite
+        // 17a. Ephemeral localhost Python mock server for HTTP 429 retry + mid-stream stall watchdog + malformed tool JSON
+        let mockServerScript = """
+        import http.server, json, sys, time
+        state = {"retry_count": 0}
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args): pass
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                _ = self.rfile.read(length)
+                if self.path == "/retry429":
+                    state["retry_count"] += 1
+                    if state["retry_count"] == 1:
+                        self.send_response(429)
+                        self.send_header("Retry-After", "0.5")
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(b'{"error":{"message":"Rate limit hit"}}')
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    self.wfile.write(b'data: {"choices":[{"delta":{"content":"Recovered after 429!"}}]}\\n\\n')
+                    self.wfile.write(b'data: [DONE]\\n\\n')
+                    self.wfile.flush()
+                elif self.path == "/stall":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    self.wfile.write(b'data: {"choices":[{"delta":{"content":"Partial..."}}]}\\n\\n')
+                    self.wfile.flush()
+                    time.sleep(8)
+                elif self.path == "/badtooljson":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    chunk = {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_bad_1","function":{"name":"browser_click","arguments":"{not valid json"}}]}}]}
+                    self.wfile.write(("data: " + json.dumps(chunk) + "\\n\\n").encode())
+                    self.wfile.write(b'data: [DONE]\\n\\n')
+                    self.wfile.flush()
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        print(srv.server_address[1], flush=True)
+        srv.serve_forever()
+        """
+        let mockProc = Process()
+        mockProc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        mockProc.arguments = ["-u", "-c", mockServerScript]
+        let mockOut = Pipe()
+        mockProc.standardOutput = mockOut
+        mockProc.standardError = Pipe()
+        try mockProc.run()
+        defer { if mockProc.isRunning { mockProc.terminate() } }
+
+        var portBytes = Data()
+        while let b = try? mockOut.fileHandleForReading.read(upToCount: 1), !b.isEmpty {
+            portBytes.append(b)
+            if b.first == 10 { break }
+        }
+        let mockPort = Int(String(data: portBytes, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") ?? 0
+        check(mockPort > 0, "Localhost failure-injection mock HTTP server started on port \(mockPort)")
+
+        if mockPort > 0 {
+            // Test 17a-1: HTTP 429 exponential backoff retry recovers transparently on attempt #2
+            var sawRetryNotice = false
+            let retryRes = try await CloudClient.streamTurn(
+                provider: .groq,
+                modelID: "mock-model",
+                apiKey: "gsk_mockkey1234567890",
+                messages: [["role": "user", "content": "hello"]],
+                tools: nil,
+                maxTokens: 128,
+                temperature: 0.1,
+                endpointOverride: "http://127.0.0.1:\(mockPort)/retry429",
+                maxRetries: 2,
+                initialTimeoutSeconds: 5,
+                interTokenTimeoutSeconds: 5,
+                onRetryNotice: { _ in sawRetryNotice = true },
+                onThinking: { _ in },
+                onContent: { _ in }
+            )
+            check(retryRes.content == "Recovered after 429!" && sawRetryNotice, "CloudClient automatically retries HTTP 429 with backoff and emits retry status")
+
+            // Test 17a-2: Mid-stream SSE stall watchdog breaks hung stream cleanly within ~1s
+            let stallStart = Date()
+            var stalledCaught = false
+            do {
+                _ = try await CloudClient.streamTurn(
+                    provider: .groq,
+                    modelID: "mock-model",
+                    apiKey: "gsk_mockkey1234567890",
+                    messages: [["role": "user", "content": "hello"]],
+                    tools: nil,
+                    maxTokens: 128,
+                    temperature: 0.1,
+                    endpointOverride: "http://127.0.0.1:\(mockPort)/stall",
+                    maxRetries: 0,
+                    initialTimeoutSeconds: 2.0,
+                    interTokenTimeoutSeconds: 0.8,
+                    onThinking: { _ in },
+                    onContent: { _ in }
+                )
+            } catch {
+                stalledCaught = error.localizedDescription.lowercased().contains("stalled")
+            }
+            let stallElapsed = Date().timeIntervalSince(stallStart)
+            check(stalledCaught && stallElapsed < 4.0, "StreamStallWatchdog aborts hung mid-stream SSE connection cleanly (\(String(format: "%.2f", stallElapsed))s)")
+
+            // Test 17a-3: Malformed cloud tool-call JSON is preserved in parseError and rejected by ToolCallValidator
+            let badToolTurn = try await CloudClient.streamTurn(
+                provider: .groq,
+                modelID: "mock-model",
+                apiKey: "gsk_mockkey1234567890",
+                messages: [["role": "user", "content": "click"]],
+                tools: AgentBrowserController.toolSchemas,
+                maxTokens: 128,
+                temperature: 0.1,
+                endpointOverride: "http://127.0.0.1:\(mockPort)/badtooljson",
+                maxRetries: 0,
+                onThinking: { _ in },
+                onContent: { _ in }
+            )
+            let badCall = badToolTurn.toolCalls.first
+            let valCheck = badCall.map {
+                ToolCallValidator.validate(name: $0.name, arguments: $0.arguments, parseError: $0.parseError, schemas: AgentBrowserController.toolSchemas)
+            }
+            check(badCall?.parseError != nil && valCheck?.isValid == false, "Malformed tool JSON is flagged via parseError and rejected by ToolCallValidator instead of silently passing empty args")
+        }
+
+        // 17b. Shadow DOM + same-origin iframe inspection, clicking, MutationObserver DOM settle & annotated vision screenshot
+        let shadowIframeHTML = """
+        <!doctype html><html><head><title>Shadow & Frame Shop</title></head><body>
+        <div id="host"></div>
+        <div id="out">INIT</div>
+        <iframe id="sub" srcdoc="<!doctype html><html><body><button id='ibtn' onclick='parent.document.getElementById(&quot;out&quot;).innerText=&quot;IFRAME_CLICKED&quot;'>Frame Confirm</button></body></html>"></iframe>
+        <script>
+          const root = document.getElementById('host').attachShadow({mode:'open'});
+          const btn = document.createElement('button');
+          btn.textContent = 'Shadow Action';
+          btn.onclick = () => { setTimeout(() => { document.getElementById('out').innerText = 'SHADOW_CLICKED'; }, 60); };
+          root.appendChild(btn);
+        </script>
+        </body></html>
+        """
+        await testBrowser.loadHTMLForTesting(shadowIframeHTML)
+        try? await Task.sleep(for: .milliseconds(180))
+        let deepSnap = await testBrowser.inspectCurrentPage()
+        check(deepSnap.formatted.contains("Shadow Action") && deepSnap.formatted.contains("Frame Confirm"), "AgentBrowser inspects interactive controls inside both open Shadow DOM and same-origin iframes")
+
+        let shadowClick = await testBrowser.clickElement(elementID: nil, textFallback: "Shadow Action", bypassApprovalForTests: true)
+        check(shadowClick.ok && shadowClick.output.contains("SHADOW_CLICKED"), "AgentBrowser clicks Shadow DOM button and waits for MutationObserver DOM settle")
+
+        let iframeClick = await testBrowser.clickElement(elementID: nil, textFallback: "Frame Confirm", bypassApprovalForTests: true)
+        check(iframeClick.ok && iframeClick.output.contains("IFRAME_CLICKED"), "AgentBrowser clicks same-origin iframe button cleanly")
+
+        let annotatedShot = await testBrowser.captureAnnotatedScreenshotBase64()
+        check((annotatedShot?.count ?? 0) > 500, "AgentBrowser captures numbered annotated vision screenshot cleanly")
+
+        // 17c. ChatPersistenceActor external attachment offloading + rolling .bak corruption recovery
+        let persistDir = FileManager.default.temporaryDirectory.appending(path: "lambda-persist-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: persistDir) }
+        let persistActor = ChatPersistenceActor(directory: persistDir)
+        let bigFakeImg = Data(repeating: 0xAB, count: 14_000).base64EncodedString()
+        let imgAtt = AttachmentRecord(name: "photo.jpg", imageBase64: bigFakeImg)
+        let savedChat = Chat(messages: [Message(role: "user", content: "Look at this photo", attachments: [imgAtt])])
+        try await persistActor.persist([savedChat])
+        // Persist a second time so chats.json.bak is populated from the valid first write
+        try await persistActor.persist([savedChat])
+
+        let persistedBytes = try Data(contentsOf: persistDir.appending(path: "chats.json"))
+        let persistedText = String(data: persistedBytes, encoding: .utf8) ?? ""
+        let loadedAfterSave = ChatPersistenceActor.loadWithBackupRecovery(from: persistDir)
+        let loadedAtt = loadedAfterSave.chats?.first?.messages.first?.attachments?.first
+        check(
+            persistedBytes.count < 2_500 && !persistedText.contains(String(bigFakeImg.prefix(40))) && loadedAtt?.imageFilename != nil && loadedAtt?.resolvedImageBase64 == bigFakeImg,
+            "ChatPersistenceActor offloads >8KB images to external disk store and resolves them transparently on read"
+        )
+
+        // Corrupt primary chats.json -> verify automatic recovery from chats.json.bak!
+        try Data("{corrupted json".utf8).write(to: persistDir.appending(path: "chats.json"), options: .atomic)
+        let recovered = ChatPersistenceActor.loadWithBackupRecovery(from: persistDir)
+        check(recovered.chats?.count == 1 && recovered.warning != nil, "ChatPersistenceActor automatically recovers chat history from rolling chats.json.bak on corruption")
+
+        // 17d. Per-thread run isolation: switching current away from a running thread preserves background run state & unlocks active thread
+        let dIso = Desk()
+        let threadA = dIso.chats[0].id
+        dIso.activeRuns[threadA] = ChatRunState(draft: "Streaming in A…", status: "Working…")
+        dIso.start() // Must NOT be blocked while threadA is running!
+        let threadB = dIso.current!
+        check(threadB != threadA && !dIso.running && dIso.isRunning(chatID: threadA), "Per-thread run isolation allows starting/switching threads while another thread streams")
+        dIso.current = threadA
+        check(dIso.running && dIso.draft == "Streaming in A…", "Switching back to running thread restores live stream state intact")
+        dIso.activeRuns.removeAll()
+
+        // 17e. AppLogger & buildDiagnosticReport scrub API keys/secrets completely
+        AppLogger.shared.warn("test", "Probe key AIzaSyD00112233445566778899AABBCCDD and Bearer sk-or-v1-deadbeef1234567890")
+        let diag = dIso.buildDiagnosticReport()
+        check(
+            diag.contains("LambDa Diagnostic Report") && !diag.contains("AIzaSyD00112233445566778899AABBCCDD") && !diag.contains("sk-or-v1-deadbeef1234567890") && diag.contains("[REDACTED]"),
+            "Diagnostic report & AppLogger automatically redact API keys and Bearer tokens"
+        )
+
         print("CodingQA Total", count, "failures", errors)
         if errors > 0 { exit(1) }
     }

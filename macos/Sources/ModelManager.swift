@@ -12,6 +12,7 @@ struct ModelManagerSheet: View {
     @State private var mcpName = ""
     @State private var mcpCommand = ""
     @State private var mcpArgs = ""
+    @State private var copiedDiagnostics = false
 
     private var totalRAM: Int { SystemSpecs.totalRAMGB }
     private var freeDisk: Double { SystemSpecs.freeDiskGB }
@@ -161,6 +162,15 @@ struct ModelManagerSheet: View {
                         Toggle("Allow Live Browser & Web Research for local models", isOn: $desk.settings.allowWebSearch)
                         Toggle("Auto-approve workspace file edits without prompting", isOn: $desk.settings.autoApproveEdits)
                         Toggle("Press Return to send (Shift+Return for new line)", isOn: $desk.settings.sendOnReturn)
+                        HStack {
+                            Toggle("Ring bell when done thinking or needing input", isOn: $desk.settings.playBellSound)
+                            Spacer()
+                            Button("Test") {
+                                LambDaBell.ring(forNeedInput: false)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
                         Toggle("Confirm every browser click (not just sensitive actions)", isOn: Binding(
                             get: { desk.browser.confirmEveryClick },
                             set: { desk.browser.confirmEveryClick = $0 }
@@ -245,6 +255,46 @@ struct ModelManagerSheet: View {
                                         .font(.caption.bold())
                                 }
                             }
+                        }
+                    }
+                }
+
+                settingsCard(title: "Diagnostics & Reliability") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Local diagnostic logs are saved in lambda.log with API keys and passwords automatically redacted. Chat history automatically rotates a backup copy (chats.json.bak) for recovery.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            Button {
+                                let report = desk.buildDiagnosticReport()
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(report, forType: .string)
+                                copiedDiagnostics = true
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                                    copiedDiagnostics = false
+                                }
+                            } label: {
+                                Label(copiedDiagnostics ? "Copied Diagnostic Report" : "Copy Diagnostic Report", systemImage: copiedDiagnostics ? "checkmark" : "doc.on.doc")
+                                    .font(.system(size: 12))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button {
+                                AppLogger.shared.info("diagnostics", "User opened diagnostic log file")
+                                let logURL = AppLogger.shared.logFileURL
+                                if FileManager.default.fileExists(atPath: logURL.path) {
+                                    NSWorkspace.shared.activateFileViewerSelecting([logURL])
+                                } else {
+                                    NSWorkspace.shared.open(dataFolder)
+                                }
+                            } label: {
+                                Label("Reveal Log File", systemImage: "folder")
+                                    .font(.system(size: 12))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            Spacer()
                         }
                     }
                 }
@@ -447,7 +497,7 @@ struct ModelManagerSheet: View {
                 HStack(spacing: 10) {
                     Image(systemName: "exclamationmark.icloud.fill")
                         .foregroundStyle(.orange)
-                    Text("Official $0 Free Cloud Tiers — keys stay on your Mac (0600 permissions), but prompts are sent to each provider's servers. Use Offline / Apple On-Device for private medical, financial, or personal info.")
+                    Text("Official $0 Free Cloud Tiers — keys are stored securely in your Mac's Apple Keychain, while prompts are sent to each provider's servers. Use Offline / Apple On-Device for private medical, financial, or personal info.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()

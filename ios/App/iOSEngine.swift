@@ -1,55 +1,8 @@
 import SwiftUI
 import UIKit
+import AudioToolbox
 
-// MARK: - Streaming Think Tag Splitter
-
-struct IOSThinkSplitter: Sendable {
-    private var inThink = false
-    private var pending = ""
-
-    mutating func push(_ chunk: String) -> (thinking: String, content: String) {
-        pending += chunk
-        var t = "", c = ""
-        while !pending.isEmpty {
-            if inThink {
-                if let r = pending.range(of: "</think>") {
-                    t += String(pending[..<r.lowerBound])
-                    pending = String(pending[r.upperBound...])
-                    inThink = false
-                    while pending.hasPrefix("\n") { pending.removeFirst() }
-                } else {
-                    let keep = min(8, pending.count)
-                    let cut = pending.index(pending.endIndex, offsetBy: -keep)
-                    if cut > pending.startIndex { t += String(pending[..<cut]); pending = String(pending[cut...]) }
-                    break
-                }
-            } else {
-                if let r = pending.range(of: "<think>") {
-                    c += String(pending[..<r.lowerBound])
-                    pending = String(pending[r.upperBound...])
-                    inThink = true
-                } else if let r = pending.range(of: "</think>") {
-                    t += String(pending[..<r.lowerBound])
-                    pending = String(pending[r.upperBound...])
-                    while pending.hasPrefix("\n") { pending.removeFirst() }
-                } else {
-                    let keep = min(8, pending.count)
-                    let cut = pending.index(pending.endIndex, offsetBy: -keep)
-                    if cut > pending.startIndex { c += String(pending[..<cut]); pending = String(pending[cut...]) }
-                    break
-                }
-            }
-        }
-        return (t, c)
-    }
-
-    mutating func flush() -> (thinking: String, content: String) {
-        let rem = pending; pending = ""
-        return inThink ? (rem, "") : ("", rem)
-    }
-}
-
-// MARK: - Unified iOS Store (Free Online Cloud + Home Mac Ollama Bridge)
+// MARK: - Unified iOS Store (Uses shared ThinkTagSplitter, StreamRetryPolicy & StreamStallWatchdog from Shared/LambDaCore)
 
 @MainActor final class LambDaStore: ObservableObject {
     @Published var chats: [IOSChat] = []
@@ -143,12 +96,7 @@ struct IOSThinkSplitter: Sendable {
            let dec = try? JSONDecoder().decode(IOSSettings.self, from: data) {
             settings = dec
         }
-        if let data = try? Data(contentsOf: IOSStorage.chatsURL),
-           let dec = try? JSONDecoder().decode([IOSChat].self, from: data), !dec.isEmpty {
-            chats = dec
-        } else {
-            chats = [IOSChat()]
-        }
+        chats = IOSStorage.loadChatsWithBackupRecovery()
         currentChatID = chats[0].id
         keys = IOSStorage.loadKeys()
         appleOnDeviceAvailability = IOSAppleOnDeviceEngine.checkAvailability()
@@ -166,9 +114,7 @@ struct IOSThinkSplitter: Sendable {
     }
 
     func saveChats() {
-        if let data = try? JSONEncoder().encode(chats) {
-            try? data.write(to: IOSStorage.chatsURL, options: [.atomic, .completeFileProtection])
-        }
+        IOSStorage.saveChats(chats)
     }
 
     func attachImage(_ image: UIImage) {
@@ -431,6 +377,10 @@ struct IOSThinkSplitter: Sendable {
                         chats[targetIdx].messages.append(reply)
                         chats[targetIdx].updatedAt = Date()
                         saveChats()
+                        if !Task.isCancelled && settings.playBellSound {
+                            AudioServicesPlaySystemSound(1057)
+                            UINotificationFeedbackGenerator().notificationOccurred(.success)
+                        }
                         onComplete?(reply)
                     } else if !chats[targetIdx].messages.isEmpty {
                         chats[targetIdx].messages.removeLast()
@@ -513,15 +463,7 @@ struct IOSThinkSplitter: Sendable {
             }
         }
 
-        var req = URLRequest(url: url, timeoutInterval: 120)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        if model.provider == .openrouter {
-            req.setValue("https://lambda-app.local", forHTTPHeaderField: "HTTP-Referer")
-            req.setValue("LambDa iOS", forHTTPHeaderField: "X-Title")
-        }
-        req.httpBody = try JSONSerialization.data(withJSONObject: [
+        let bodyData = try JSONSerialization.data(withJSONObject: [
             "model": model.modelID,
             "messages": apiMsgs,
             "stream": true,
@@ -529,40 +471,99 @@ struct IOSThinkSplitter: Sendable {
             "max_tokens": 2500
         ])
 
-        let (bytes, resp) = try await URLSession.shared.bytes(for: req)
-        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            if http.statusCode == 429 {
-                throw LambDaIssue.message("Free tier is momentarily busy on \(model.provider.shortName). Try again in a moment or switch models.")
-            }
-            if http.statusCode == 401 || http.statusCode == 403 {
-                throw LambDaIssue.message("Please check your free \(model.provider.shortName) key in Settings.")
-            }
-            throw LambDaIssue.message("\(model.provider.shortName) returned HTTP \(http.statusCode).")
-        }
+        let maxRetries = 2
+        var lastError: Error? = nil
 
-        var splitter = IOSThinkSplitter()
-        for try await raw in bytes.lines {
+        for attempt in 0...maxRetries {
             try Task.checkCancellation()
-            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard line.hasPrefix("data:") else { continue }
-            let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-            if payload == "[DONE]" { break }
-            guard let data = payload.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let choices = obj["choices"] as? [[String: Any]],
-                  let delta = choices.first?["delta"] as? [String: Any] else { continue }
+            var req = URLRequest(url: url, timeoutInterval: 120)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            if model.provider == .openrouter {
+                req.setValue("https://lambda-app.local", forHTTPHeaderField: "HTTP-Referer")
+                req.setValue("LambDa iOS", forHTTPHeaderField: "X-Title")
+            }
+            req.httpBody = bodyData
 
-            let think = (delta["reasoning_content"] as? String) ?? (delta["reasoning"] as? String) ?? ""
-            if !think.isEmpty { liveThinking += think }
-            if let chunk = delta["content"] as? String, !chunk.isEmpty {
-                let s = splitter.push(chunk)
-                if !s.thinking.isEmpty { liveThinking += s.thinking }
-                if !s.content.isEmpty { draft += s.content }
+            let conf = URLSessionConfiguration.ephemeral
+            let session = URLSession(configuration: conf)
+            let watchdog = StreamStallWatchdog()
+            watchdog.start(initialTimeoutSeconds: 45, interTokenTimeoutSeconds: 35, onStall: { session.invalidateAndCancel() })
+            defer {
+                watchdog.stop()
+                session.invalidateAndCancel()
+            }
+
+            var emittedAny = false
+            do {
+                let (bytes, resp) = try await session.bytes(for: req)
+                watchdog.tick()
+                if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    if StreamRetryPolicy.isRetryableHTTPStatus(http.statusCode) && attempt < maxRetries {
+                        let wait = StreamRetryPolicy.backoffSeconds(attempt: attempt, retryAfterHeader: http.value(forHTTPHeaderField: "Retry-After"))
+                        liveStatus = "Busy on \(model.provider.shortName), retrying in \(String(format: "%.1f", wait))s…"
+                        try await Task.sleep(for: .milliseconds(Int(wait * 1000)))
+                        continue
+                    }
+                    if http.statusCode == 429 {
+                        throw LambDaIssue.message("Free tier is momentarily busy on \(model.provider.shortName). Try again in a moment or switch models.")
+                    }
+                    if http.statusCode == 401 || http.statusCode == 403 {
+                        throw LambDaIssue.message("Please check your free \(model.provider.shortName) key in Settings.")
+                    }
+                    throw LambDaIssue.message("\(model.provider.shortName) returned HTTP \(http.statusCode).")
+                }
+
+                var splitter = ThinkTagSplitter()
+                for try await raw in bytes.lines {
+                    watchdog.tick()
+                    try Task.checkCancellation()
+                    let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard line.hasPrefix("data:") else { continue }
+                    let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+                    if payload == "[DONE]" { break }
+                    guard let data = payload.data(using: .utf8),
+                          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          let choices = obj["choices"] as? [[String: Any]],
+                          let delta = choices.first?["delta"] as? [String: Any] else { continue }
+
+                    let think = (delta["reasoning_content"] as? String) ?? (delta["reasoning"] as? String) ?? ""
+                    if !think.isEmpty { emittedAny = true; liveThinking += think }
+                    if let chunk = delta["content"] as? String, !chunk.isEmpty {
+                        let s = splitter.push(chunk)
+                        if !s.thinking.isEmpty { emittedAny = true; liveThinking += s.thinking }
+                        if !s.content.isEmpty { emittedAny = true; draft += s.content }
+                    }
+                }
+                let tail = splitter.flush()
+                if !tail.thinking.isEmpty { liveThinking += tail.thinking }
+                if !tail.content.isEmpty { draft += tail.content }
+                return
+            } catch {
+                if Task.isCancelled { throw error }
+                if watchdog.didStall {
+                    let stallErr = LambDaIssue.message("\(model.provider.shortName) stopped sending tokens. Try again or switch models.")
+                    if !emittedAny && attempt < maxRetries {
+                        let wait = StreamRetryPolicy.backoffSeconds(attempt: attempt, retryAfterHeader: nil)
+                        liveStatus = "Connection stalled — retrying \(model.provider.shortName)…"
+                        try await Task.sleep(for: .milliseconds(Int(wait * 1000)))
+                        lastError = stallErr
+                        continue
+                    }
+                    throw stallErr
+                }
+                if !emittedAny && !(error is LambDaIssue) && attempt < maxRetries {
+                    let wait = StreamRetryPolicy.backoffSeconds(attempt: attempt, retryAfterHeader: nil)
+                    liveStatus = "Network hiccup — retrying \(model.provider.shortName)…"
+                    try await Task.sleep(for: .milliseconds(Int(wait * 1000)))
+                    lastError = error
+                    continue
+                }
+                throw error
             }
         }
-        let tail = splitter.flush()
-        if !tail.thinking.isEmpty { liveThinking += tail.thinking }
-        if !tail.content.isEmpty { draft += tail.content }
+        throw lastError ?? LambDaIssue.message("\(model.provider.shortName) did not respond.")
     }
 
     private func streamOllama(baseURL: String, model: IOSModelOption, history: [IOSMessage], mode: IOSAppMode) async throws {
@@ -591,30 +592,48 @@ struct IOSThinkSplitter: Sendable {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (bytes, resp) = try await URLSession.shared.bytes(for: req)
-        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw LambDaIssue.message("Home Mac Ollama returned HTTP \(http.statusCode).")
+        let session = URLSession(configuration: .ephemeral)
+        let watchdog = StreamStallWatchdog()
+        watchdog.start(initialTimeoutSeconds: 90, interTokenTimeoutSeconds: 40, onStall: { session.invalidateAndCancel() })
+        defer {
+            watchdog.stop()
+            session.invalidateAndCancel()
         }
 
-        var splitter = IOSThinkSplitter()
-        for try await line in bytes.lines {
-            try Task.checkCancellation()
-            guard let data = line.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
-            if let err = obj["error"] as? String { throw LambDaIssue.message(err) }
-            if let msg = obj["message"] as? [String: Any] {
-                if let t = msg["thinking"] as? String, !t.isEmpty { liveThinking += t }
-                if let c = msg["content"] as? String, !c.isEmpty {
-                    let s = splitter.push(c)
-                    if !s.thinking.isEmpty { liveThinking += s.thinking }
-                    if !s.content.isEmpty { draft += s.content }
-                }
+        do {
+            let (bytes, resp) = try await session.bytes(for: req)
+            watchdog.tick()
+            if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                throw LambDaIssue.message("Home Mac Ollama returned HTTP \(http.statusCode).")
             }
-            if (obj["done"] as? Bool) == true { break }
+
+            var splitter = ThinkTagSplitter()
+            for try await line in bytes.lines {
+                watchdog.tick()
+                try Task.checkCancellation()
+                guard let data = line.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                if let err = obj["error"] as? String { throw LambDaIssue.message(err) }
+                if let msg = obj["message"] as? [String: Any] {
+                    if let t = msg["thinking"] as? String, !t.isEmpty { liveThinking += t }
+                    if let c = msg["content"] as? String, !c.isEmpty {
+                        let s = splitter.push(c)
+                        if !s.thinking.isEmpty { liveThinking += s.thinking }
+                        if !s.content.isEmpty { draft += s.content }
+                    }
+                }
+                if (obj["done"] as? Bool) == true { break }
+            }
+            let tail = splitter.flush()
+            if !tail.thinking.isEmpty { liveThinking += tail.thinking }
+            if !tail.content.isEmpty { draft += tail.content }
+        } catch {
+            if Task.isCancelled { throw error }
+            if watchdog.didStall {
+                throw LambDaIssue.message("Home Mac stopped responding. Check that your Mac is awake and Ollama is running.")
+            }
+            throw error
         }
-        let tail = splitter.flush()
-        if !tail.thinking.isEmpty { liveThinking += tail.thinking }
-        if !tail.content.isEmpty { draft += tail.content }
     }
 
     private func encodeJPEG(_ img: UIImage) -> String? {

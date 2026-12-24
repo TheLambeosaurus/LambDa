@@ -33,6 +33,7 @@ struct IOSSetupView: View {
                     }
 
                     Toggle("Auto-Read Replies Aloud", isOn: $store.settings.autoReadAloud)
+                    Toggle("Chime When Done Thinking", isOn: $store.settings.playBellSound)
                     Toggle("Allow Local AI to Search the Web", isOn: $store.settings.allowWebSearch)
                 } header: {
                     Text("Comfort & Display")

@@ -88,7 +88,16 @@ struct AttachmentRecord: Codable, Identifiable, Hashable, Sendable {
     var relativePath: String?
     var text: String?
     var imageBase64: String?
-    var isImage: Bool { imageBase64 != nil }
+    var imageFilename: String?
+    var isImage: Bool { imageBase64 != nil || imageFilename != nil }
+
+    var resolvedImageBase64: String? {
+        if let imageBase64, !imageBase64.isEmpty { return imageBase64 }
+        if let imageFilename, !imageFilename.isEmpty {
+            return AttachmentDiskStore.loadBase64Image(filename: imageFilename)
+        }
+        return nil
+    }
 }
 
 enum ToolStatus: String, Codable, Sendable {
@@ -343,13 +352,14 @@ struct AppSettings: Codable, Equatable, Sendable {
     var didUpgradeCodexLayoutV38: Bool = true
     var sendOnReturn: Bool = true
     var allowWebSearch: Bool = true
+    var playBellSound: Bool = true
     var updateGitHubRepo: String = "TheLambeosaurus/LambDa"
 
     enum CodingKeys: String, CodingKey {
         case ollamaBaseURL, selectedModel, experienceMode, codingMode, persona, contextLength, maxTokens
         case temperature, customInstructions, autoApproveReads, autoApproveEdits, showRightPane
         case workbenchOnLeft, didUpgradeWorkbenchV37, didUpgradeWorkbenchV371, didUpgradeCodexLayoutV38
-        case sendOnReturn, allowWebSearch, updateGitHubRepo
+        case sendOnReturn, allowWebSearch, playBellSound, updateGitHubRepo
     }
 
     init() {}
@@ -381,6 +391,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         didUpgradeCodexLayoutV38 = true
         sendOnReturn = try c.decodeIfPresent(Bool.self, forKey: .sendOnReturn) ?? true
         allowWebSearch = try c.decodeIfPresent(Bool.self, forKey: .allowWebSearch) ?? true
+        playBellSound = try c.decodeIfPresent(Bool.self, forKey: .playBellSound) ?? true
         let savedRepo = try c.decodeIfPresent(String.self, forKey: .updateGitHubRepo) ?? ""
         updateGitHubRepo = (savedRepo.isEmpty || savedRepo == "t1miller/LambDa") ? "TheLambeosaurus/LambDa" : savedRepo
     }

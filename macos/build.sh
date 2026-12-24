@@ -6,6 +6,8 @@ APP_PATH="${1:-$HOME/Applications/LambDa.app}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 SDK="$(xcrun --show-sdk-path)"
 SOURCES=(
+  ../Shared/LambDaCore/Sources/LambDaCore/ReliabilityCore.swift
+  Sources/StorageAndLogs.swift
   Sources/Chat.swift Sources/Models.swift Sources/CloudProviders.swift
   Sources/AppleOnDevice.swift Sources/AgentBrowser.swift
   Sources/Tools.swift Sources/RepoMap.swift Sources/VoiceInput.swift
@@ -41,8 +43,8 @@ cat >"$APP_PATH/Contents/Info.plist" <<'EOF'
 <key>CFBundleExecutable</key><string>LambDa</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>LambDa.icns</string>
-<key>CFBundleVersion</key><string>20</string>
-<key>CFBundleShortVersionString</key><string>3.9</string>
+<key>CFBundleVersion</key><string>21</string>
+<key>CFBundleShortVersionString</key><string>4.0</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
 <key>NSHighResolutionCapable</key><true/>
@@ -58,4 +60,4 @@ else
   codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_PATH"
 fi
 
-echo "Built Universal $APP_PATH (3.9 build 20, macOS 14.0+, arm64 + x86_64)"
+echo "Built Universal $APP_PATH (4.0 build 21, macOS 14.0+, arm64 + x86_64)"

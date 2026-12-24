@@ -232,7 +232,7 @@ struct CloudModel: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
-// MARK: - Owner-Only Local API Key Store (0o600, separate from chats.json)
+// MARK: - Apple Keychain + Owner-Only Local API Key Store (With Automatic Migration)
 
 enum ProviderKeyStore {
     private static var keysURL: URL {
@@ -240,21 +240,41 @@ enum ProviderKeyStore {
     }
 
     static func loadAll() -> [CloudProviderID: String] {
-        guard let data = try? Data(contentsOf: keysURL),
-              let raw = try? JSONDecoder().decode([String: String].self, from: data) else {
-            return [:]
-        }
         var out: [CloudProviderID: String] = [:]
-        for (k, v) in raw {
-            let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let pid = CloudProviderID(rawValue: k), !trimmed.isEmpty {
-                out[pid] = trimmed
+
+        // 1. Load from macOS Keychain first (non-QA production builds)
+        for p in CloudProviderID.allCases {
+            if let secret = KeychainKeyStore.load(account: p.rawValue)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !secret.isEmpty {
+                out[p] = secret
             }
+        }
+
+        // 2. Load any legacy plaintext keys from provider-keys.json and migrate into Keychain
+        if let data = try? Data(contentsOf: keysURL),
+           let raw = try? JSONDecoder().decode([String: String].self, from: data) {
+            var migratedAny = false
+            for (k, v) in raw {
+                let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let pid = CloudProviderID(rawValue: k), !trimmed.isEmpty, out[pid] == nil {
+                    out[pid] = trimmed
+                    if KeychainKeyStore.save(trimmed, account: pid.rawValue) {
+                        migratedAny = true
+                    }
+                }
+            }
+            #if !QA
+            if migratedAny {
+                try? FileManager.default.removeItem(at: keysURL)
+                AppLogger.shared.info("keys", "Migrated provider API keys securely into macOS Keychain.")
+            }
+            #endif
         }
         return out
     }
 
     static func saveAll(_ keys: [CloudProviderID: String]) throws {
+        #if QA
         try FileManager.default.createDirectory(at: dataFolder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         var dict: [String: String] = [:]
         for (k, v) in keys {
@@ -264,6 +284,31 @@ enum ProviderKeyStore {
         let data = try JSONEncoder().encode(dict)
         try data.write(to: keysURL, options: .atomic)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keysURL.path)
+        #else
+        var allSavedInKeychain = true
+        for p in CloudProviderID.allCases {
+            let clean = (keys[p] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if clean.isEmpty {
+                KeychainKeyStore.delete(account: p.rawValue)
+            } else if !KeychainKeyStore.save(clean, account: p.rawValue) {
+                allSavedInKeychain = false
+            }
+        }
+        if allSavedInKeychain {
+            try? FileManager.default.removeItem(at: keysURL)
+        } else {
+            // Fallback to owner-only 0600 file if Keychain access is restricted
+            try FileManager.default.createDirectory(at: dataFolder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            var dict: [String: String] = [:]
+            for (k, v) in keys {
+                let clean = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty { dict[k.rawValue] = clean }
+            }
+            let data = try JSONEncoder().encode(dict)
+            try data.write(to: keysURL, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keysURL.path)
+        }
+        #endif
     }
 }
 
@@ -466,23 +511,31 @@ enum CloudClient {
 
     // MARK: - OpenAI-Compatible Message Translation & SSE Streaming
 
-    /// Converts Everyday AI's internal Ollama-shaped messages into OpenAI Chat Completions format.
+    /// Converts LambDa's internal Ollama-shaped messages into normalized OpenAI Chat Completions format.
     static func convertMessagesToOpenAI(_ messages: [[String: Any]]) -> [[String: Any]] {
         var out: [[String: Any]] = []
+        var knownToolCallIDs: Set<String> = []
         for msg in messages {
             guard let role = msg["role"] as? String else { continue }
             if role == "tool" {
-                let callID = (msg["tool_call_id"] as? String) ?? "call_0"
+                let rawID = (msg["tool_call_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let callID = rawID.isEmpty ? "call_0" : rawID
+                // Skip orphaned tool outputs whose call_id was dropped during context trimming
+                if !knownToolCallIDs.isEmpty && !knownToolCallIDs.contains(callID) {
+                    continue
+                }
                 let content = (msg["content"] as? String) ?? ""
                 out.append([
                     "role": "tool",
                     "tool_call_id": callID,
-                    "content": content
+                    "content": content.isEmpty ? "(no output)" : content
                 ])
             } else if role == "assistant", let rawCalls = msg["tool_calls"] as? [[String: Any]], !rawCalls.isEmpty {
                 var openAICalls: [[String: Any]] = []
                 for (i, c) in rawCalls.enumerated() {
-                    let id = (c["id"] as? String) ?? "call_\(i)"
+                    let rawID = (c["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let id = rawID.isEmpty ? "call_\(i)" : rawID
+                    knownToolCallIDs.insert(id)
                     let fn = c["function"] as? [String: Any] ?? [:]
                     let name = (fn["name"] as? String) ?? ""
                     let argsStr: String
@@ -504,7 +557,7 @@ enum CloudClient {
                 let text = (msg["content"] as? String) ?? ""
                 out.append([
                     "role": "assistant",
-                    "content": text.isEmpty ? NSNull() : text,
+                    "content": text,
                     "tool_calls": openAICalls
                 ])
             } else if role == "user", let images = msg["images"] as? [String], !images.isEmpty {
@@ -533,25 +586,21 @@ enum CloudClient {
         tools: [[String: Any]]?,
         maxTokens: Int,
         temperature: Double,
+        endpointOverride: String? = nil,
+        maxRetries: Int = 2,
+        initialTimeoutSeconds: Double = 45,
+        interTokenTimeoutSeconds: Double = 35,
+        onRetryNotice: (@MainActor (String) -> Void)? = nil,
         onThinking: @MainActor (String) -> Void,
         onContent: @MainActor (String) -> Void
     ) async throws -> TurnResult {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else {
-            throw ChatIssue.message("Missing free API key for \(provider.displayName). Open Models (⌘M) → Free Online to add one.")
+            throw ChatIssue.message("Missing free API key for \(provider.displayName). Open Settings (⌘,) → Free Online to add one.")
         }
-        guard let url = URL(string: provider.chatEndpoint) else {
+        let targetEndpoint = endpointOverride ?? provider.chatEndpoint
+        guard let url = URL(string: targetEndpoint) else {
             throw ChatIssue.message("Invalid endpoint for \(provider.displayName).")
-        }
-
-        var req = URLRequest(url: url, timeoutInterval: 180)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-        req.setValue("LambDa/3.0", forHTTPHeaderField: "User-Agent")
-        if provider == .openrouter {
-            req.setValue("https://lambda-app.local", forHTTPHeaderField: "HTTP-Referer")
-            req.setValue("LambDa", forHTTPHeaderField: "X-Title")
         }
 
         var body: [String: Any] = [
@@ -565,146 +614,226 @@ enum CloudClient {
             body["tools"] = tools
             body["tool_choice"] = "auto"
         }
+        let encodedBody = try JSONSerialization.data(withJSONObject: body)
 
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let session = makeSession()
-        defer { session.invalidateAndCancel() }
+        var lastError: Error = ChatIssue.message("\(provider.displayName) failed to respond.")
 
-        let startTime = Date()
-        let (bytes, response): (URLSession.AsyncBytes, URLResponse)
-        do {
-            (bytes, response) = try await session.bytes(for: req)
-        } catch {
-            if Task.isCancelled { throw error }
-            throw ChatIssue.message("Could not connect to \(provider.displayName). Check your internet connection or switch to an Offline model.")
-        }
-
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            var errBody = ""
-            for try await line in bytes.lines {
-                errBody += line
-                if errBody.count > 600 { break }
-            }
-            if http.statusCode == 401 || http.statusCode == 403 {
-                throw ChatIssue.message("\(provider.displayName) rejected the API key (HTTP \(http.statusCode)). Update it in Models (⌘M) → Free Online.")
-            }
-            if http.statusCode == 429 {
-                throw ChatIssue.message("Free tier rate limit reached on \(provider.displayName). Try again shortly or pick another free online or offline model.")
-            }
-            if let data = errBody.data(using: .utf8),
-               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let errObj = obj["error"] as? [String: Any],
-               let msg = errObj["message"] as? String {
-                throw ChatIssue.message("\(provider.displayName): \(msg)")
-            }
-            throw ChatIssue.message("\(provider.displayName) returned HTTP \(http.statusCode).")
-        }
-
-        var fullContent = ""
-        var fullThinking = ""
-        var splitter = ThinkTagSplitter()
-        var evalCount: Int? = nil
-
-        // Accumulate streamed tool call chunks keyed by index
-        struct PartialToolCall {
-            var id: String = ""
-            var name: String = ""
-            var arguments: String = ""
-        }
-        var partials: [Int: PartialToolCall] = [:]
-
-        for try await rawLine in bytes.lines {
+        for attempt in 0...max(0, maxRetries) {
             try Task.checkCancellation()
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard line.hasPrefix("data:") else { continue }
-            let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-            if payload == "[DONE]" { break }
-            guard let data = payload.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                continue
+
+            var req = URLRequest(url: url, timeoutInterval: max(60, initialTimeoutSeconds + 30))
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            req.setValue("LambDa/4.0", forHTTPHeaderField: "User-Agent")
+            if provider == .openrouter {
+                req.setValue("https://lambda-app.local", forHTTPHeaderField: "HTTP-Referer")
+                req.setValue("LambDa", forHTTPHeaderField: "X-Title")
+            }
+            req.httpBody = encodedBody
+
+            let session = makeSession()
+            let watchdog = StreamStallWatchdog()
+            defer {
+                watchdog.stop()
+                session.invalidateAndCancel()
             }
 
-            if let errObj = obj["error"] as? [String: Any], let msg = errObj["message"] as? String {
-                throw ChatIssue.message("\(provider.displayName): \(msg)")
-            }
-            if let usage = obj["usage"] as? [String: Any], let compTok = usage["completion_tokens"] as? Int {
-                evalCount = compTok
-            }
+            let startTime = Date()
+            var emittedAnyOutput = false
 
-            guard let choices = obj["choices"] as? [[String: Any]], let first = choices.first else { continue }
-            let delta = (first["delta"] as? [String: Any]) ?? (first["message"] as? [String: Any]) ?? [:]
-
-            // Reasoning fields from DeepSeek / OpenRouter / Groq / Gemini
-            let thinkPiece = (delta["reasoning_content"] as? String) ?? (delta["reasoning"] as? String) ?? ""
-            if !thinkPiece.isEmpty {
-                fullThinking += thinkPiece
-                await onThinking(thinkPiece)
-            }
-
-            if let contentPiece = delta["content"] as? String, !contentPiece.isEmpty {
-                let split = splitter.push(contentPiece)
-                if !split.thinking.isEmpty {
-                    fullThinking += split.thinking
-                    await onThinking(split.thinking)
+            do {
+                watchdog.start(
+                    initialTimeoutSeconds: initialTimeoutSeconds,
+                    interTokenTimeoutSeconds: interTokenTimeoutSeconds
+                ) {
+                    session.invalidateAndCancel()
                 }
-                if !split.content.isEmpty {
-                    fullContent += split.content
-                    await onContent(split.content)
-                }
-            }
 
-            if let tcArray = delta["tool_calls"] as? [[String: Any]] {
-                for (fallbackIdx, tc) in tcArray.enumerated() {
-                    let idx = (tc["index"] as? Int) ?? fallbackIdx
-                    var cur = partials[idx] ?? PartialToolCall()
-                    if let id = tc["id"] as? String, !id.isEmpty { cur.id = id }
-                    if let fn = tc["function"] as? [String: Any] {
-                        if let name = fn["name"] as? String, !name.isEmpty { cur.name += name }
-                        if let args = fn["arguments"] as? String { cur.arguments += args }
+                let (bytes, response) = try await session.bytes(for: req)
+                watchdog.tick()
+
+                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    var errBody = ""
+                    for try await line in bytes.lines {
+                        errBody += line
+                        if errBody.count > 600 { break }
                     }
-                    partials[idx] = cur
+                    watchdog.stop()
+
+                    if StreamRetryPolicy.isRetryableHTTPStatus(http.statusCode) && attempt < maxRetries {
+                        let waitSecs = StreamRetryPolicy.backoffSeconds(
+                            attempt: attempt,
+                            retryAfterHeader: http.value(forHTTPHeaderField: "Retry-After")
+                        )
+                        AppLogger.shared.warn("cloud", "\(provider.shortName) HTTP \(http.statusCode) on attempt \(attempt + 1); retrying in \(String(format: "%.1fs", waitSecs))")
+                        await onRetryNotice?("\(provider.shortName) busy (HTTP \(http.statusCode)) — retrying in \(Int(ceil(waitSecs)))s…")
+                        try await Task.sleep(for: .milliseconds(Int(waitSecs * 1000)))
+                        continue
+                    }
+
+                    if http.statusCode == 401 || http.statusCode == 403 {
+                        throw ChatIssue.message("\(provider.displayName) rejected the API key (HTTP \(http.statusCode)). Update it in Settings (⌘,) → Free Online.")
+                    }
+                    if http.statusCode == 429 {
+                        throw ChatIssue.message("Free tier rate limit reached on \(provider.displayName). Retry shortly or switch models below.")
+                    }
+                    if let data = errBody.data(using: .utf8),
+                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let errObj = obj["error"] as? [String: Any],
+                       let msg = errObj["message"] as? String {
+                        throw ChatIssue.message("\(provider.displayName): \(msg)")
+                    }
+                    throw ChatIssue.message("\(provider.displayName) returned HTTP \(http.statusCode).")
                 }
+
+                var fullContent = ""
+                var fullThinking = ""
+                var splitter = ThinkTagSplitter()
+                var evalCount: Int? = nil
+
+                struct PartialToolCall {
+                    var id: String = ""
+                    var name: String = ""
+                    var arguments: String = ""
+                }
+                var partials: [Int: PartialToolCall] = [:]
+
+                for try await rawLine in bytes.lines {
+                    try Task.checkCancellation()
+                    watchdog.tick()
+                    let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard line.hasPrefix("data:") else { continue }
+                    let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+                    if payload == "[DONE]" { break }
+                    guard let data = payload.data(using: .utf8),
+                          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                        continue
+                    }
+
+                    if let errObj = obj["error"] as? [String: Any], let msg = errObj["message"] as? String {
+                        throw ChatIssue.message("\(provider.displayName): \(msg)")
+                    }
+                    if let usage = obj["usage"] as? [String: Any], let compTok = usage["completion_tokens"] as? Int {
+                        evalCount = compTok
+                    }
+
+                    guard let choices = obj["choices"] as? [[String: Any]], let first = choices.first else { continue }
+                    let delta = (first["delta"] as? [String: Any]) ?? (first["message"] as? [String: Any]) ?? [:]
+
+                    let thinkPiece = (delta["reasoning_content"] as? String) ?? (delta["reasoning"] as? String) ?? ""
+                    if !thinkPiece.isEmpty {
+                        emittedAnyOutput = true
+                        fullThinking += thinkPiece
+                        await onThinking(thinkPiece)
+                    }
+
+                    if let contentPiece = delta["content"] as? String, !contentPiece.isEmpty {
+                        emittedAnyOutput = true
+                        let split = splitter.push(contentPiece)
+                        if !split.thinking.isEmpty {
+                            fullThinking += split.thinking
+                            await onThinking(split.thinking)
+                        }
+                        if !split.content.isEmpty {
+                            fullContent += split.content
+                            await onContent(split.content)
+                        }
+                    }
+
+                    if let tcArray = delta["tool_calls"] as? [[String: Any]] {
+                        emittedAnyOutput = true
+                        for (fallbackIdx, tc) in tcArray.enumerated() {
+                            let idx = (tc["index"] as? Int) ?? fallbackIdx
+                            var cur = partials[idx] ?? PartialToolCall()
+                            if let id = tc["id"] as? String, !id.isEmpty { cur.id = id }
+                            if let fn = tc["function"] as? [String: Any] {
+                                if let name = fn["name"] as? String, !name.isEmpty { cur.name += name }
+                                if let args = fn["arguments"] as? String { cur.arguments += args }
+                            }
+                            partials[idx] = cur
+                        }
+                    }
+                }
+
+                watchdog.stop()
+                if watchdog.didStall {
+                    throw ChatIssue.message("\(provider.displayName) stream stalled without sending data.")
+                }
+
+                let flushed = splitter.flush()
+                if !flushed.thinking.isEmpty {
+                    fullThinking += flushed.thinking
+                    await onThinking(flushed.thinking)
+                }
+                if !flushed.content.isEmpty {
+                    fullContent += flushed.content
+                    await onContent(flushed.content)
+                }
+
+                // Assemble finalized tool calls — preserve JSON parse errors explicitly so the agent loop can self-repair!
+                var toolCalls: [RawToolCall] = []
+                for idx in partials.keys.sorted() {
+                    guard let p = partials[idx], !p.name.isEmpty else { continue }
+                    let callID = p.id.isEmpty ? "call_\(UUID().uuidString.prefix(8))_\(idx)" : p.id
+                    let trimmedArgs = p.arguments.trimmingCharacters(in: .whitespacesAndNewlines)
+                    var argsDict: [String: Any] = [:]
+                    var parseErr: String? = nil
+                    if !trimmedArgs.isEmpty {
+                        if let d = trimmedArgs.data(using: .utf8),
+                           let parsed = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                            argsDict = parsed
+                        } else {
+                            parseErr = "Malformed JSON arguments: \(trimmedArgs.prefix(120))"
+                            AppLogger.shared.warn("tools", "Malformed cloud tool args for \(p.name): \(trimmedArgs.prefix(120))")
+                        }
+                    }
+                    let rawDict: [String: Any] = [
+                        "id": callID,
+                        "function": ["index": idx, "name": p.name, "arguments": argsDict]
+                    ]
+                    toolCalls.append(RawToolCall(id: callID, name: p.name, arguments: argsDict, rawDict: rawDict, parseError: parseErr))
+                }
+
+                let elapsedNS = Int64(Date().timeIntervalSince(startTime) * 1_000_000_000.0)
+                let estTokens = evalCount ?? max(1, (fullContent.count + fullThinking.count) / 4)
+
+                return TurnResult(
+                    content: fullContent.trimmingCharacters(in: .whitespacesAndNewlines),
+                    thinking: fullThinking.trimmingCharacters(in: .whitespacesAndNewlines),
+                    toolCalls: toolCalls,
+                    evalCount: estTokens,
+                    evalDurationNS: elapsedNS
+                )
+            } catch {
+                watchdog.stop()
+                if Task.isCancelled { throw error }
+                if watchdog.didStall {
+                    let stallErr = ChatIssue.message("\(provider.displayName) stream stalled (timed out without sending tokens). Try again or switch models.")
+                    lastError = stallErr
+                    if !emittedAnyOutput && attempt < maxRetries {
+                        let waitSecs = StreamRetryPolicy.backoffSeconds(attempt: attempt, retryAfterHeader: nil)
+                        AppLogger.shared.warn("cloud", "\(provider.shortName) stalled on attempt \(attempt + 1); retrying")
+                        await onRetryNotice?("\(provider.shortName) stalled — retrying…")
+                        try await Task.sleep(for: .milliseconds(Int(waitSecs * 1000)))
+                        continue
+                    }
+                    throw stallErr
+                }
+                if error is ChatIssue {
+                    throw error
+                }
+                lastError = ChatIssue.message("Could not connect to \(provider.displayName) (\(error.localizedDescription)). Check internet or switch models.")
+                if !emittedAnyOutput && attempt < maxRetries {
+                    let waitSecs = StreamRetryPolicy.backoffSeconds(attempt: attempt, retryAfterHeader: nil)
+                    AppLogger.shared.warn("cloud", "\(provider.shortName) transient transport error on attempt \(attempt + 1): \(error.localizedDescription)")
+                    await onRetryNotice?("Connection hiccup on \(provider.shortName) — retrying…")
+                    try await Task.sleep(for: .milliseconds(Int(waitSecs * 1000)))
+                    continue
+                }
+                throw lastError
             }
         }
-
-        let flushed = splitter.flush()
-        if !flushed.thinking.isEmpty {
-            fullThinking += flushed.thinking
-            await onThinking(flushed.thinking)
-        }
-        if !flushed.content.isEmpty {
-            fullContent += flushed.content
-            await onContent(flushed.content)
-        }
-
-        // Assemble finalized tool calls
-        var toolCalls: [RawToolCall] = []
-        for idx in partials.keys.sorted() {
-            guard let p = partials[idx], !p.name.isEmpty else { continue }
-            let callID = p.id.isEmpty ? "call_\(UUID().uuidString.prefix(8))_\(idx)" : p.id
-            let argsDict: [String: Any]
-            if let d = p.arguments.data(using: .utf8),
-               let parsed = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
-                argsDict = parsed
-            } else {
-                argsDict = [:]
-            }
-            let rawDict: [String: Any] = [
-                "id": callID,
-                "function": ["index": idx, "name": p.name, "arguments": argsDict]
-            ]
-            toolCalls.append(RawToolCall(id: callID, name: p.name, arguments: argsDict, rawDict: rawDict))
-        }
-
-        let elapsedNS = Int64(Date().timeIntervalSince(startTime) * 1_000_000_000.0)
-        let estTokens = evalCount ?? max(1, (fullContent.count + fullThinking.count) / 4)
-
-        return TurnResult(
-            content: fullContent.trimmingCharacters(in: .whitespacesAndNewlines),
-            thinking: fullThinking.trimmingCharacters(in: .whitespacesAndNewlines),
-            toolCalls: toolCalls,
-            evalCount: estTokens,
-            evalDurationNS: elapsedNS
-        )
+        throw lastError
     }
 }

@@ -4,78 +4,31 @@ import PDFKit
 import AppKit
 import UniformTypeIdentifiers
 
-// MARK: - Streaming <think> Tag Splitter
+// MARK: - Bell Chime Notification
 
-struct ThinkTagSplitter: Sendable {
-    private var inThink = false
-    private var pending = ""
-
-    mutating func push(_ chunk: String) -> (thinking: String, content: String) {
-        pending += chunk
-        var outThink = ""
-        var outContent = ""
-
-        while !pending.isEmpty {
-            if inThink {
-                if let closeRange = pending.range(of: "</think>") {
-                    outThink += String(pending[..<closeRange.lowerBound])
-                    pending = String(pending[closeRange.upperBound...])
-                    inThink = false
-                    // Strip immediate leading newlines right after </think>
-                    while pending.hasPrefix("\n") || pending.hasPrefix("\r") {
-                        pending.removeFirst()
-                    }
-                } else {
-                    // Keep up to 8 trailing chars in case "</think>" is split across chunks
-                    let keep = min(8, pending.count)
-                    let cut = pending.index(pending.endIndex, offsetBy: -keep)
-                    if cut > pending.startIndex {
-                        outThink += String(pending[..<cut])
-                        pending = String(pending[cut...])
-                    }
-                    break
-                }
-            } else {
-                if let openRange = pending.range(of: "<think>") {
-                    outContent += String(pending[..<openRange.lowerBound])
-                    pending = String(pending[openRange.upperBound...])
-                    inThink = true
-                } else if let orphanClose = pending.range(of: "</think>") {
-                    // Handles models whose prompt template injected "<think>" before generation
-                    outThink += String(pending[..<orphanClose.lowerBound])
-                    pending = String(pending[orphanClose.upperBound...])
-                    while pending.hasPrefix("\n") || pending.hasPrefix("\r") {
-                        pending.removeFirst()
-                    }
-                } else {
-                    let keep = min(8, pending.count)
-                    let cut = pending.index(pending.endIndex, offsetBy: -keep)
-                    if cut > pending.startIndex {
-                        outContent += String(pending[..<cut])
-                        pending = String(pending[cut...])
-                    }
-                    break
-                }
-            }
+@MainActor
+enum LambDaBell {
+    static func ring(forNeedInput: Bool = false) {
+        #if !QA
+        let name = NSSound.Name(forNeedInput ? "Ping" : "Glass")
+        if let sound = NSSound(named: name) {
+            sound.stop()
+            sound.play()
+        } else {
+            NSSound.beep()
         }
-        return (outThink, outContent)
-    }
-
-    mutating func flush() -> (thinking: String, content: String) {
-        let rem = pending
-        pending = ""
-        if inThink { return (rem, "") }
-        return ("", rem)
+        #endif
     }
 }
 
-// MARK: - Raw Ollama Streaming Turn
+// MARK: - Raw Ollama Streaming Turn (ThinkTagSplitter lives in Shared/LambDaCore)
 
 struct RawToolCall: @unchecked Sendable {
     var id: String
     var name: String
     var arguments: [String: Any]
     var rawDict: [String: Any]
+    var parseError: String? = nil
 }
 
 struct TurnResult: Sendable {
@@ -109,6 +62,8 @@ enum StreamEngine {
         numCtx: Int,
         numPredict: Int,
         temperature: Double,
+        initialTimeoutSeconds: Double = 120,
+        interTokenTimeoutSeconds: Double = 45,
         onThinking: @MainActor (String) -> Void,
         onContent: @MainActor (String) -> Void
     ) async throws -> TurnResult {
@@ -144,19 +99,34 @@ enum StreamEngine {
         let conf = URLSessionConfiguration.ephemeral
         conf.connectionProxyDictionary = [:]
         let session = URLSession(configuration: conf)
-        defer { session.invalidateAndCancel() }
+        let watchdog = StreamStallWatchdog()
+        watchdog.start(
+            initialTimeoutSeconds: initialTimeoutSeconds,
+            interTokenTimeoutSeconds: interTokenTimeoutSeconds,
+            onStall: { session.invalidateAndCancel() }
+        )
+        defer {
+            watchdog.stop()
+            session.invalidateAndCancel()
+        }
 
         let (bytes, response): (URLSession.AsyncBytes, URLResponse)
         do {
             (bytes, response) = try await session.bytes(for: req)
         } catch {
             if Task.isCancelled { throw error }
+            if watchdog.didStall {
+                AppLogger.shared.warn("ollama", "Initial response stall (\(Int(initialTimeoutSeconds))s) for \(model)")
+                throw ChatIssue.message("Local model '\(model)' took over \(Int(initialTimeoutSeconds))s to start responding. It may be loading into RAM or overloaded.")
+            }
             throw ChatIssue.message("Cannot reach local Ollama at \(baseURL). Make sure Ollama is running.")
         }
+        watchdog.tick()
 
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             var errBody = ""
             for try await line in bytes.lines {
+                watchdog.tick()
                 errBody += line
                 if errBody.count > 400 { break }
             }
@@ -179,58 +149,73 @@ enum StreamEngine {
         var splitter = ThinkTagSplitter()
         var sawDone = false
 
-        for try await line in bytes.lines {
-            try Task.checkCancellation()
-            guard !line.isEmpty,
-                  let data = line.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                continue
-            }
-            if let error = obj["error"] as? String, !error.isEmpty {
-                throw ChatIssue.message(error)
-            }
-            if let msg = obj["message"] as? [String: Any] {
-                if let thinkChunk = msg["thinking"] as? String, !thinkChunk.isEmpty {
-                    fullThinking += thinkChunk
-                    await onThinking(thinkChunk)
+        do {
+            for try await line in bytes.lines {
+                watchdog.tick()
+                try Task.checkCancellation()
+                guard !line.isEmpty,
+                      let data = line.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    continue
                 }
-                if let contentChunk = msg["content"] as? String, !contentChunk.isEmpty {
-                    let split = splitter.push(contentChunk)
-                    if !split.thinking.isEmpty {
-                        fullThinking += split.thinking
-                        await onThinking(split.thinking)
-                    }
-                    if !split.content.isEmpty {
-                        fullContent += split.content
-                        await onContent(split.content)
-                    }
+                if let error = obj["error"] as? String, !error.isEmpty {
+                    throw ChatIssue.message(error)
                 }
-                if let rawCalls = msg["tool_calls"] as? [[String: Any]], !rawCalls.isEmpty {
-                    for (idx, callDict) in rawCalls.enumerated() {
-                        guard let fn = callDict["function"] as? [String: Any],
-                              let name = fn["name"] as? String else { continue }
-                        let callID = (callDict["id"] as? String) ?? "call_\(UUID().uuidString.prefix(8))_\(idx)"
-                        let args: [String: Any]
-                        if let dict = fn["arguments"] as? [String: Any] {
-                            args = dict
-                        } else if let str = fn["arguments"] as? String,
-                                  let d = str.data(using: .utf8),
-                                  let parsed = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
-                            args = parsed
-                        } else {
-                            args = [:]
+                if let msg = obj["message"] as? [String: Any] {
+                    if let thinkChunk = msg["thinking"] as? String, !thinkChunk.isEmpty {
+                        fullThinking += thinkChunk
+                        await onThinking(thinkChunk)
+                    }
+                    if let contentChunk = msg["content"] as? String, !contentChunk.isEmpty {
+                        let split = splitter.push(contentChunk)
+                        if !split.thinking.isEmpty {
+                            fullThinking += split.thinking
+                            await onThinking(split.thinking)
                         }
-                        collectedToolCalls.append(RawToolCall(id: callID, name: name, arguments: args, rawDict: callDict))
+                        if !split.content.isEmpty {
+                            fullContent += split.content
+                            await onContent(split.content)
+                        }
+                    }
+                    if let rawCalls = msg["tool_calls"] as? [[String: Any]], !rawCalls.isEmpty {
+                        for (idx, callDict) in rawCalls.enumerated() {
+                            guard let fn = callDict["function"] as? [String: Any],
+                                  let name = fn["name"] as? String else { continue }
+                            let callID = (callDict["id"] as? String) ?? "call_\(UUID().uuidString.prefix(8))_\(idx)"
+                            var args: [String: Any] = [:]
+                            var parseErr: String? = nil
+                            if let dict = fn["arguments"] as? [String: Any] {
+                                args = dict
+                            } else if let str = fn["arguments"] as? String {
+                                let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !trimmed.isEmpty {
+                                    if let d = trimmed.data(using: .utf8),
+                                       let parsed = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                                        args = parsed
+                                    } else {
+                                        parseErr = "Malformed JSON arguments: \(trimmed.prefix(120))"
+                                    }
+                                }
+                            }
+                            collectedToolCalls.append(RawToolCall(id: callID, name: name, arguments: args, rawDict: callDict, parseError: parseErr))
+                        }
                     }
                 }
+                if (obj["done"] as? Bool) == true {
+                    sawDone = true
+                    if let ec = obj["eval_count"] as? Int { evalCount = ec }
+                    if let ed = obj["eval_duration"] as? Int64 { evalDuration = ed }
+                    else if let edNum = obj["eval_duration"] as? NSNumber { evalDuration = edNum.int64Value }
+                    break
+                }
             }
-            if (obj["done"] as? Bool) == true {
-                sawDone = true
-                if let ec = obj["eval_count"] as? Int { evalCount = ec }
-                if let ed = obj["eval_duration"] as? Int64 { evalDuration = ed }
-                else if let edNum = obj["eval_duration"] as? NSNumber { evalDuration = edNum.int64Value }
-                break
+        } catch {
+            if Task.isCancelled { throw error }
+            if watchdog.didStall {
+                AppLogger.shared.warn("ollama", "Mid-stream stall (\(Int(interTokenTimeoutSeconds))s) for \(model)")
+                throw ChatIssue.message("Local model '\(model)' stalled for \(Int(interTokenTimeoutSeconds))s without output. Try again or switch to a faster model.")
             }
+            throw error
         }
 
         let flushed = splitter.flush()
@@ -301,6 +286,21 @@ struct CompareSlot: Identifiable, Sendable {
     var tokensPerSecond: Double? = nil
 }
 
+// MARK: - Per-Thread Run State (Allows Switching Threads While Another Streams or Waits for Approval)
+
+struct ChatRunState {
+    var draft: String = ""
+    var liveThinking: String = ""
+    var liveTools: [ToolActivity] = []
+    var status: String = ""
+    var pendingApproval: PendingToolApproval? = nil
+    var approvalContinuation: CheckedContinuation<ApprovalDecision, Never>? = nil
+    var job: Task<Void, Never>? = nil
+    var heartbeat: Task<Void, Never>? = nil
+    var usesLocalOllama: Bool = false
+    var startedAt: Date = Date()
+}
+
 // MARK: - Main ViewModel (Desk)
 
 @MainActor final class Desk: ObservableObject {
@@ -308,16 +308,20 @@ struct CompareSlot: Identifiable, Sendable {
 
     @Published var chats = [Chat]()
     private var unsent = [UUID: (String, [FileInput])]()
+    private var problemsByChat = [UUID: String]()
 
     @Published var current: UUID? {
         didSet {
             guard oldValue != current else { return }
-            if let oldValue { unsent[oldValue] = (prompt, attachments) }
+            if let oldValue {
+                unsent[oldValue] = (prompt, attachments)
+                problemsByChat[oldValue] = problem.isEmpty ? nil : problem
+            }
             let stored = current.flatMap { unsent[$0] }
             prompt = stored?.0 ?? ""
             attachments = stored?.1 ?? []
             web = false
-            problem = ""
+            problem = current.flatMap { problemsByChat[$0] } ?? ""
             selectedArtifactID = nil
             previewedWorkspaceFile = nil
             if let chat = activeChat, let override = chat.modelOverride, !override.isEmpty {
@@ -332,15 +336,50 @@ struct CompareSlot: Identifiable, Sendable {
     }
 
     @Published var prompt = ""
-    @Published var draft = ""
-    @Published var liveThinking = ""
-    @Published var liveTools: [ToolActivity] = []
-    @Published var problem = ""
+    @Published var problem = "" {
+        didSet {
+            if let cur = current {
+                problemsByChat[cur] = problem.isEmpty ? nil : problem
+            }
+        }
+    }
     @Published var web = false
-    @Published var status = ""
-    @Published var running = false
     @Published var reason = false
     @Published var attachments: [FileInput] = []
+
+    // Per-thread isolated run state (replaces single-global stream variables)
+    @Published var activeRuns: [UUID: ChatRunState] = [:]
+
+    var activeRun: ChatRunState? { current.flatMap { activeRuns[$0] } }
+    var running: Bool { current.map { activeRuns[$0] != nil } ?? false }
+    var anyThreadRunning: Bool { !activeRuns.isEmpty }
+    func isRunning(chatID: UUID) -> Bool { activeRuns[chatID] != nil }
+    func needsApproval(chatID: UUID) -> Bool { activeRuns[chatID]?.pendingApproval != nil }
+
+    var draft: String {
+        get { activeRun?.draft ?? "" }
+        set { if let id = current, activeRuns[id] != nil { activeRuns[id]?.draft = newValue } }
+    }
+    var liveThinking: String {
+        get { activeRun?.liveThinking ?? "" }
+        set { if let id = current, activeRuns[id] != nil { activeRuns[id]?.liveThinking = newValue } }
+    }
+    var liveTools: [ToolActivity] {
+        get { activeRun?.liveTools ?? [] }
+        set { if let id = current, activeRuns[id] != nil { activeRuns[id]?.liveTools = newValue } }
+    }
+    var status: String {
+        get { activeRun?.status ?? "" }
+        set { if let id = current, activeRuns[id] != nil { activeRuns[id]?.status = newValue } }
+    }
+    var pendingApproval: PendingToolApproval? {
+        get { activeRun?.pendingApproval }
+        set { if let id = current, activeRuns[id] != nil { activeRuns[id]?.pendingApproval = newValue } }
+    }
+    var job: Task<Void, Never>? {
+        get { activeRun?.job }
+        set { if let id = current, activeRuns[id] != nil { activeRuns[id]?.job = newValue } }
+    }
 
     // Model management state
     @Published var appleOnDeviceAvailability: AppleOnDeviceAvailability = AppleOnDeviceEngine.checkAvailability()
@@ -403,9 +442,7 @@ struct CompareSlot: Identifiable, Sendable {
     @Published var compareRunning = false
     var compareJob: Task<Void, Never>? = nil
 
-    // Agent approval state
-    @Published var pendingApproval: PendingToolApproval? = nil
-    private var approvalContinuation: CheckedContinuation<ApprovalDecision, Never>? = nil
+    // Agent approval state (session auto-approve)
     private var sessionAutoApproveEdits = false
 
     // Compatibility shims for Tests.swift & WebTests.swift
@@ -448,8 +485,8 @@ struct CompareSlot: Identifiable, Sendable {
         }
     }
 
-    var job: Task<Void, Never>?
-    var heartbeat: Task<Void, Never>?
+    private let persistence = ChatPersistenceActor(directory: dataFolder)
+    private var pendingSaveTask: Task<Void, Never>? = nil
     let saveURL = dataFolder.appending(path: "chats.json")
     let settingsURL = dataFolder.appending(path: "settings.json")
     var saveEnabled = true
@@ -599,25 +636,24 @@ struct CompareSlot: Identifiable, Sendable {
         }
         #endif
 
-        if FileManager.default.fileExists(atPath: saveURL.path) {
-            do {
-                let saved = try JSONDecoder().decode([Chat].self, from: Data(contentsOf: saveURL))
-                guard Set(saved.map(\.id)).count == saved.count else { throw ChatIssue.message("Invalid history") }
-                chats = saved
-            } catch {
-                do {
-                    try FileManager.default.copyItem(at: saveURL, to: dataFolder.appending(path: "recovery-" + UUID().uuidString + ".json"))
-                    problem = "Unreadable history preserved in a recovery copy."
-                } catch {
-                    saveEnabled = false
-                    problem = "History could not be read. Saving is disabled to protect it."
-                }
+        browser.onNeedsAttention = { [weak self] in
+            if self?.settings.playBellSound == true {
+                LambDaBell.ring(forNeedInput: true)
             }
+        }
+
+        let loaded = ChatPersistenceActor.loadWithBackupRecovery(from: dataFolder)
+        if let saved = loaded.chats {
+            chats = saved
+        }
+        if let warn = loaded.warning {
+            problem = warn
         }
         if chats.isEmpty { chats = [Chat()] }
         let warning = problem
         current = chats[0].id
         problem = warning
+        AppLogger.shared.info("startup", "LambDa initialized (\(chats.count) chat(s), model=\(settings.selectedModel))")
 
         for p in CloudProviderID.allCases {
             cloudCatalogByProvider[p] = p.defaultModels
@@ -644,10 +680,108 @@ struct CompareSlot: Identifiable, Sendable {
         #endif
     }
 
-    func save() {
+    func save(immediate: Bool = false) {
         guard saveEnabled else { return }
-        do { try JSONEncoder().encode(chats).write(to: saveURL, options: .atomic) }
-        catch { problem = "Unable to save chat history." }
+        let snapshot = chats
+        pendingSaveTask?.cancel()
+        #if QA
+        do {
+            try ChatPersistenceActor.persistSynchronously(snapshot, directory: dataFolder)
+        } catch {
+            AppLogger.shared.error("persistence", "Sync save failed: \(error.localizedDescription)")
+            problem = "Unable to save chat history."
+        }
+        #else
+        if immediate {
+            do {
+                try ChatPersistenceActor.persistSynchronously(snapshot, directory: dataFolder)
+            } catch {
+                AppLogger.shared.error("persistence", "Immediate save failed: \(error.localizedDescription)")
+                problem = "Unable to save chat history."
+            }
+            return
+        }
+        let actor = persistence
+        pendingSaveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled else { return }
+            do {
+                try await actor.persist(snapshot)
+            } catch {
+                AppLogger.shared.error("persistence", "Background save failed: \(error.localizedDescription)")
+                await MainActor.run {
+                    self?.problem = "Unable to save chat history."
+                }
+            }
+        }
+        #endif
+    }
+
+    func flushPendingSave() async {
+        pendingSaveTask?.cancel()
+        pendingSaveTask = nil
+        guard saveEnabled else { return }
+        do {
+            try await persistence.persist(chats)
+        } catch {
+            AppLogger.shared.error("persistence", "Flush save failed: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Fallback Model & Redacted Diagnostic Report
+
+    func nextFallbackModel() -> (id: String, label: String)? {
+        let all = allSelectableModels().filter { $0.id != settings.selectedModel }
+        guard !all.isEmpty else { return nil }
+        if isUsingCloudModel {
+            // Prefer another free cloud model or local Ollama model over Apple On-Device for coding/browser tasks
+            if let otherCloud = all.first(where: { $0.isCloud }) { return (otherCloud.id, otherCloud.label) }
+            if let localOllama = all.first(where: { !$0.isCloud && $0.id != AppleOnDeviceEngine.modelID }) {
+                return (localOllama.id, localOllama.label)
+            }
+        } else {
+            if let otherLocal = all.first(where: { !$0.isCloud && $0.id != AppleOnDeviceEngine.modelID }) {
+                return (otherLocal.id, otherLocal.label)
+            }
+            if let cloud = all.first(where: { $0.isCloud }) { return (cloud.id, cloud.label) }
+        }
+        return (all[0].id, all[0].label)
+    }
+
+    func retryOnFallbackModel(_ modelID: String) {
+        guard !running else { return }
+        AppLogger.shared.info("retry", "Switching from \(settings.selectedModel) to fallback \(modelID)")
+        selectedModel = modelID
+        problem = ""
+        if !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            send()
+        } else if let chat = activeChat, let last = chat.messages.last, last.role == "user" {
+            regenerateLast()
+        }
+    }
+
+    func buildDiagnosticReport() -> String {
+        let osVer = ProcessInfo.processInfo.operatingSystemVersionString
+        let providers = CloudProviderID.allCases.filter { !(providerKeys[$0] ?? "").isEmpty }.map(\.shortName)
+        let lines = [
+            "LambDa Diagnostic Report",
+            "========================",
+            "App Version: \(AppUpdater.currentVersion)",
+            "macOS: \(osVer)",
+            "RAM: \(SystemSpecs.totalRAMGB) GB · Free Disk: \(String(format: "%.1f", SystemSpecs.freeDiskGB)) GB",
+            "Active Model: \(settings.selectedModel) (\(activePrivacyTier.shortLabel))",
+            "Experience: \(settings.experienceMode.rawValue) · Mode: \(settings.codingMode.rawValue) · Context: \(settings.contextLength)",
+            "Ollama Online: \(ollamaOnline ? "yes" : "no") (\(installedModels.count) installed, \(runningModels.count) loaded)",
+            "Apple On-Device: \(appleOnDeviceAvailability.shortBadge)",
+            "Connected Free Cloud Providers: \(providers.isEmpty ? "none" : providers.joined(separator: ", "))",
+            "MCP Servers: \(mcpServers.count) configured · \(mcpTools.count) active tools",
+            "Threads: \(chats.count) · Active Runs: \(activeRuns.count)",
+            "",
+            "Recent Redacted Logs:",
+            "---------------------",
+            AppLogger.shared.recentLines(limit: 60)
+        ]
+        return LogRedactor.scrub(lines.joined(separator: "\n"))
     }
 
     private func saveSettings() {
@@ -841,34 +975,36 @@ struct CompareSlot: Identifiable, Sendable {
     // MARK: - Chat Lifecycle
 
     func start() {
-        guard !running else { return }
         let inheritedWorkspace = activeChat?.workspacePath
-        if !chats[0].messages.isEmpty || !prompt.isEmpty || !attachments.isEmpty {
+        if chats.isEmpty || !chats[0].messages.isEmpty || isRunning(chatID: chats[0].id) || !prompt.isEmpty || !attachments.isEmpty {
             chats.insert(Chat(workspacePath: inheritedWorkspace, modelOverride: settings.selectedModel), at: 0)
         }
         current = chats[0].id
         prompt = ""
         attachments = []
         problem = ""
-        liveThinking = ""
-        liveTools = []
         sessionAutoApproveEdits = false
     }
 
     func forget() {
-        guard !running else { return }
+        guard let cur = current, !isRunning(chatID: cur) else { return }
         let removed = chats.remove(at: index)
         if chats.isEmpty { chats = [Chat()] }
         current = chats[0].id
         unsent[removed.id] = nil
+        problemsByChat[removed.id] = nil
         save()
     }
 
     func deleteChat(id: UUID) {
-        guard !running else { return }
+        guard !isRunning(chatID: id) else {
+            problem = "Stop the running thread before deleting it."
+            return
+        }
         guard let idx = chats.firstIndex(where: { $0.id == id }) else { return }
         let removed = chats.remove(at: idx)
         unsent[removed.id] = nil
+        problemsByChat[removed.id] = nil
         if chats.isEmpty { chats = [Chat()] }
         if current == id { current = chats[0].id }
         save()
@@ -907,8 +1043,7 @@ struct CompareSlot: Identifiable, Sendable {
     // MARK: - Workspace Management
 
     func startInWorkspace(path: String?) {
-        guard !running else { return }
-        if let existingEmpty = chats.first(where: { $0.messages.isEmpty && $0.workspacePath == path }) {
+        if let existingEmpty = chats.first(where: { $0.messages.isEmpty && $0.workspacePath == path && !isRunning(chatID: $0.id) }) {
             current = existingEmpty.id
             return
         }
@@ -920,7 +1055,6 @@ struct CompareSlot: Identifiable, Sendable {
     }
 
     func openNewProjectThread() {
-        guard !running else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -1219,10 +1353,11 @@ struct CompareSlot: Identifiable, Sendable {
 
     // MARK: - Approval Actions
 
-    func resolveApproval(_ decision: ApprovalDecision) {
-        let cont = approvalContinuation
-        approvalContinuation = nil
-        pendingApproval = nil
+    func resolveApproval(_ decision: ApprovalDecision, for chatID: UUID? = nil) {
+        guard let targetID = chatID ?? current else { return }
+        let cont = activeRuns[targetID]?.approvalContinuation
+        activeRuns[targetID]?.approvalContinuation = nil
+        activeRuns[targetID]?.pendingApproval = nil
         if decision == .approveAllEdits {
             sessionAutoApproveEdits = true
         }
@@ -1315,12 +1450,11 @@ struct CompareSlot: Identifiable, Sendable {
             return
         }
         compacting = true
-        running = true
-        status = "Compacting earlier conversation turns…"
         problem = ""
 
         let keepTail = 2
         let targetChatID = chat.id
+        activeRuns[targetChatID] = ChatRunState(status: "Compacting earlier conversation turns…")
         let older = Array(chat.messages.dropLast(keepTail))
         let recent = Array(chat.messages.suffix(keepTail))
         let modelTag = settings.selectedModel
@@ -1339,12 +1473,10 @@ struct CompareSlot: Identifiable, Sendable {
             ["role": "user", "content": summaryPrompt]
         ]
 
-        job = Task {
+        let compactTask = Task {
             defer {
                 compacting = false
-                running = false
-                status = ""
-                job = nil
+                activeRuns[targetChatID] = nil
             }
             do {
                 let res: TurnResult
@@ -1368,7 +1500,7 @@ struct CompareSlot: Identifiable, Sendable {
                     )
                 }
                 guard !res.content.isEmpty else {
-                    problem = "Could not summarize conversation."
+                    if current == targetChatID { problem = "Could not summarize conversation." }
                     return
                 }
                 let summaryMsg = Message(
@@ -1382,9 +1514,12 @@ struct CompareSlot: Identifiable, Sendable {
                     save()
                 }
             } catch {
-                if !Task.isCancelled { problem = "Compact failed: \(error.localizedDescription)" }
+                if !Task.isCancelled {
+                    if current == targetChatID { problem = "Compact failed: \(error.localizedDescription)" }
+                }
             }
         }
+        activeRuns[targetChatID]?.job = compactTask
     }
 
     func promoteQuickAsk(prompt q: String, answer: String, thinking: String?, modelName: String) {
@@ -1795,7 +1930,7 @@ struct CompareSlot: Identifiable, Sendable {
         guard !running else { return }
         guard let msgIdx = chats[index].messages.firstIndex(where: { $0.id == messageID }) else { return }
         let existingAttachments = chats[index].messages[msgIdx].attachments?.map {
-            FileInput(name: $0.name, text: $0.text, image: $0.imageBase64, relativePath: $0.relativePath)
+            FileInput(name: $0.name, text: $0.text, image: $0.resolvedImageBase64, relativePath: $0.relativePath)
         } ?? []
         chats[index].messages.removeSubrange(msgIdx...)
         prompt = newText
@@ -1811,7 +1946,7 @@ struct CompareSlot: Identifiable, Sendable {
         guard let lastUser = chats[index].messages.last, lastUser.role == "user" else { return }
         chats[index].messages.removeLast()
         let restored = lastUser.attachments?.map {
-            FileInput(name: $0.name, text: $0.text, image: $0.imageBase64, relativePath: $0.relativePath)
+            FileInput(name: $0.name, text: $0.text, image: $0.resolvedImageBase64, relativePath: $0.relativePath)
         } ?? []
         prompt = lastUser.content
         attachments = restored
@@ -1819,22 +1954,31 @@ struct CompareSlot: Identifiable, Sendable {
     }
 
     func cancelCurrentJob() {
-        resolveApproval(.reject)
+        guard let cur = current else { return }
+        cancelRun(for: cur)
+    }
+
+    func cancelRun(for chatID: UUID) {
+        resolveApproval(.reject, for: chatID)
         browser.cancelAllPending()
-        job?.cancel()
+        activeRuns[chatID]?.job?.cancel()
     }
 
     func cleanupBeforeQuit() {
-        cancelCurrentJob()
+        for chatID in Array(activeRuns.keys) {
+            resolveApproval(.reject, for: chatID)
+            activeRuns[chatID]?.heartbeat?.cancel()
+            activeRuns[chatID]?.job?.cancel()
+        }
+        activeRuns.removeAll()
         compareJob?.cancel()
-        heartbeat?.cancel()
         try? FileManager.default.removeItem(at: lease)
         terminal.interrupt()
         browser.cancelAllPending()
         mcpHub.disconnectAll()
         for task in pullTasks.values { task.cancel() }
         pullTasks.removeAll()
-        save()
+        save(immediate: true)
     }
 
     func send() {
@@ -1875,14 +2019,11 @@ struct CompareSlot: Identifiable, Sendable {
         chats.insert(chat, at: 0)
         current = chat.id
 
+        let targetChatID = chat.id
         prompt = ""
         attachments = []
-        draft = ""
-        liveThinking = ""
-        liveTools = []
         problem = ""
-        running = true
-        save()
+        problemsByChat[targetChatID] = nil
 
         let modelName = settings.selectedModel
         let useAppleOnDevice = isUsingAppleOnDevice
@@ -1914,23 +2055,18 @@ struct CompareSlot: Identifiable, Sendable {
         let baseURL = settings.ollamaBaseURL
         let persona = isEveryday ? AssistantPersona.everyday : settings.persona
         let customInstructions = settings.customInstructions
-        let ctxLen = isFast ? min(settings.contextLength, 4096) : settings.contextLength
+        // Bump local num_ctx to at least 16K on 16GB+ Macs when live browser/agent tools are active so multi-step snapshots don't evict the prompt
+        let baseCtxLen = isFast ? min(settings.contextLength, 4096) : settings.contextLength
+        let effectiveCtxLen = (cloudSel == nil && !useAppleOnDevice && !isFast && useTools && SystemSpecs.totalRAMGB >= 16)
+            ? max(baseCtxLen, 16_384)
+            : baseCtxLen
+        let maxContextTokens = useAppleOnDevice ? 3_500 : (cloudSel != nil ? 48_000 : effectiveCtxLen)
         let maxOut = useAppleOnDevice ? min(settings.maxTokens, 1600) : (cloudSel != nil ? max(settings.maxTokens, 4096) : (useReason ? max(settings.maxTokens, 3072) : max(settings.maxTokens, 2048)))
         let temp = (online && isFast) ? 0.05 : settings.temperature.value
         let displayLabel = activeModelDisplayName
+        let usesLocalOllama = (cloudSel == nil && !useAppleOnDevice)
 
-        // Acquire Atlas coordination lease only for local Ollama inference
-        if cloudSel == nil && !useAppleOnDevice {
-            try? Data().write(to: lease, options: .atomic)
-            heartbeat = Task {
-                while !Task.isCancelled {
-                    try? Data().write(to: lease, options: .atomic)
-                    try? await Task.sleep(for: .seconds(8))
-                }
-            }
-        }
-
-        status = (online || autoFetchPastedURLs)
+        let initialStatus = (online || autoFetchPastedURLs)
             ? (finalPrompt.contains("://") ? "Reading websites…" : "Searching the web…")
             : (useAppleOnDevice
                 ? "Running Apple On-Device privately…"
@@ -1939,29 +2075,87 @@ struct CompareSlot: Identifiable, Sendable {
                     : (workspaceRoot != nil && !isEveryday && settings.codingMode == .agent
                         ? "Analyzing workspace with \(displayLabel)…"
                         : "Running \(displayLabel) locally…")))
-        if online { web = false }
 
-        let runStart = Date()
-        let targetChatID = chat.id
+        var runState = ChatRunState(status: initialStatus, usesLocalOllama: usesLocalOllama, startedAt: Date())
+        if usesLocalOllama {
+            try? Data().write(to: lease, options: .atomic)
+            runState.heartbeat = Task {
+                while !Task.isCancelled {
+                    try? Data().write(to: lease, options: .atomic)
+                    try? await Task.sleep(for: .seconds(8))
+                }
+            }
+        }
+        activeRuns[targetChatID] = runState
+        if online { web = false }
+        save()
+
+        AppLogger.shared.info("chat", "Send started thread=\(targetChatID.uuidString.prefix(8)) model=\(modelName) tools=\(useTools ? combinedToolSchemas.count : 0) ctx=\(maxContextTokens)")
+
+        let runStart = runState.startedAt
         let historySnapshot = chat.messages
 
-        job = Task {
+        let runTask = Task {
             var pages = [Page]()
             var finalTokenCount: Int? = nil
             var finalTPS: Double? = nil
+            var bufferedDraft = ""
+            var bufferedThinking = ""
+            var lastUIEmit = Date.distantPast
+
+            @MainActor func flushBufferedStream(force: Bool = false) {
+                guard !bufferedDraft.isEmpty || !bufferedThinking.isEmpty else { return }
+                let now = Date()
+                if !force && now.timeIntervalSince(lastUIEmit) < 0.04 { return }
+                lastUIEmit = now
+                if !bufferedThinking.isEmpty {
+                    self.activeRuns[targetChatID]?.liveThinking += bufferedThinking
+                    bufferedThinking = ""
+                }
+                if !bufferedDraft.isEmpty {
+                    let appended = bufferedDraft
+                    self.activeRuns[targetChatID]?.draft += appended
+                    bufferedDraft = ""
+                    if appended.contains("```"), self.current == targetChatID {
+                        let liveBlocks = MarkdownParser.extractCodeBlocks(from: self.activeRuns[targetChatID]?.draft ?? "")
+                        if !liveBlocks.isEmpty {
+                            self.selectedArtifactID = "live-code-\(liveBlocks.count - 1)"
+                        }
+                    }
+                }
+            }
+
+            @MainActor func setRunStatus(_ text: String) {
+                self.activeRuns[targetChatID]?.status = text
+            }
+
+            @MainActor func setRunProblem(_ text: String) {
+                self.problemsByChat[targetChatID] = text.isEmpty ? nil : text
+                if self.current == targetChatID {
+                    self.problem = text
+                }
+            }
 
             defer {
-                heartbeat?.cancel()
-                try? FileManager.default.removeItem(at: lease)
-                resolveApproval(.reject)
+                flushBufferedStream(force: true)
+                activeRuns[targetChatID]?.heartbeat?.cancel()
+                resolveApproval(.reject, for: targetChatID)
                 browser.cancelAllPending()
 
                 let elapsed = Date().timeIntervalSince(runStart)
-                let cleanedDraft = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                let cleanedThink = liveThinking.trimmingCharacters(in: .whitespacesAndNewlines)
+                let runSnapshot = activeRuns[targetChatID]
+                let cleanedDraft = (runSnapshot?.draft ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let cleanedThink = (runSnapshot?.liveThinking ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let finalTools = runSnapshot?.liveTools ?? []
+
+                activeRuns[targetChatID] = nil
+                // Release Atlas lease only if no other active thread is still running local Ollama
+                if !activeRuns.values.contains(where: \.usesLocalOllama) {
+                    try? FileManager.default.removeItem(at: lease)
+                }
 
                 if let targetIdx = chats.firstIndex(where: { $0.id == targetChatID }) {
-                    if !cleanedDraft.isEmpty || !liveTools.isEmpty {
+                    if !cleanedDraft.isEmpty || !finalTools.isEmpty {
                         let suffix = Task.isCancelled ? "\n\n[Stopped]" : ""
                         let body = cleanedDraft.isEmpty ? "(Completed tool actions)" : cleanedDraft
                         let assistantMsg = Message(
@@ -1969,7 +2163,7 @@ struct CompareSlot: Identifiable, Sendable {
                             content: body + suffix,
                             sources: pages.isEmpty ? nil : pages.map { $0.source },
                             thinking: cleanedThink.isEmpty ? nil : cleanedThink,
-                            toolCalls: liveTools.isEmpty ? nil : liveTools,
+                            toolCalls: finalTools.isEmpty ? nil : finalTools,
                             modelName: useAppleOnDevice ? "Apple On-Device" : (cloudSel != nil ? "\(displayLabel) · \(cloudSel!.provider.shortName)" : displayLabel),
                             createdAt: Date(),
                             tokenCount: finalTokenCount,
@@ -1981,22 +2175,23 @@ struct CompareSlot: Identifiable, Sendable {
                         if current == targetChatID, let lastArt = currentChatArtifacts.last {
                             selectedArtifactID = lastArt.id
                         }
+                        if !Task.isCancelled && settings.playBellSound {
+                            LambDaBell.ring(forNeedInput: false)
+                        }
+                        AppLogger.shared.info("chat", "Send finished thread=\(targetChatID.uuidString.prefix(8)) chars=\(cleanedDraft.count) tools=\(finalTools.count) elapsed=\(String(format: "%.1f", elapsed))s")
                     } else if !chats[targetIdx].messages.isEmpty {
                         chats[targetIdx].messages.removeLast()
                         if current == targetChatID {
                             prompt = finalPrompt
                             attachments = attached
                             web = online
+                        } else {
+                            unsent[targetChatID] = (finalPrompt, attached)
                         }
                     }
                 }
 
-                draft = ""
-                liveThinking = ""
-                liveTools = []
-                running = false
                 save()
-                job = nil
                 Task {
                     await refreshWorkspaceState()
                     runningModels = await OllamaClient.listRunning(baseURL: baseURL)
@@ -2007,15 +2202,15 @@ struct CompareSlot: Identifiable, Sendable {
                 if online {
                     pages = try await browse(finalPrompt, fast: isFast)
                     try Task.checkCancellation()
-                    status = "Synthesizing locally from \(pages.count) source(s)…"
+                    setRunStatus("Synthesizing locally from \(pages.count) source(s)…")
                 } else if autoFetchPastedURLs {
                     if let fetched = try? await WebResearch.query(pastedURLs.joined(separator: " "), limit: useAppleOnDevice ? 3000 : 7500) {
                         pages = fetched
-                        status = "Synthesizing locally from \(pages.count) link(s)…"
+                        setRunStatus("Synthesizing locally from \(pages.count) link(s)…")
                     }
                 }
 
-                // Build initial Ollama messages array with smart context budget
+                // Build initial transcript with token-aware context budgeting
                 var transcript = buildBaseTranscript(
                     messages: historySnapshot,
                     pages: pages,
@@ -2026,6 +2221,8 @@ struct CompareSlot: Identifiable, Sendable {
                     workspaceRoot: (!isEveryday && settings.codingMode == .agent) ? workspaceRoot : nil,
                     useTools: useTools,
                     allowWebTools: canUseWebTools,
+                    toolSchemas: useTools ? combinedToolSchemas : [],
+                    maxContextTokens: maxContextTokens,
                     maxBytes: maxPromptBytes
                 )
 
@@ -2037,7 +2234,7 @@ struct CompareSlot: Identifiable, Sendable {
                     inspectorTab = .browser
                     settings.showRightPane = true
                     let host = URL(string: autoURL)?.host() ?? "website"
-                    status = "Opening \(host) in Browser…"
+                    setRunStatus("Opening \(host) in Browser…")
                     var openAct = ToolActivity(
                         id: "auto_browser_open_\(UUID().uuidString.prefix(6))",
                         name: "browser_open",
@@ -2045,15 +2242,17 @@ struct CompareSlot: Identifiable, Sendable {
                         argumentsJSON: "{\"url\":\"\(autoURL)\"}",
                         status: .running
                     )
-                    liveTools.append(openAct)
-                    let openIdx = liveTools.count - 1
+                    activeRuns[targetChatID]?.liveTools.append(openAct)
+                    let openIdx = (activeRuns[targetChatID]?.liveTools.count ?? 1) - 1
                     let t0 = Date()
                     let openRes = await browser.openURLForAgent(autoURL)
                     openAct.output = openRes.output
                     openAct.summary = openRes.summary
                     openAct.status = openRes.ok ? .completed : .failed
                     openAct.durationSeconds = Date().timeIntervalSince(t0)
-                    liveTools[openIdx] = openAct
+                    if let count = activeRuns[targetChatID]?.liveTools.count, openIdx < count {
+                        activeRuns[targetChatID]?.liveTools[openIdx] = openAct
+                    }
 
                     var latestSnapshot = openRes.output
                     if openRes.ok && openRes.needsUserAction {
@@ -2065,18 +2264,20 @@ struct CompareSlot: Identifiable, Sendable {
                             argumentsJSON: "{\"message\":\"\(waitMsg)\"}",
                             status: .pendingApproval
                         )
-                        liveTools.append(waitAct)
-                        let waitIdx = liveTools.count - 1
-                        status = "Sign in on \(host) in the Browser pane, then click Continue…"
+                        activeRuns[targetChatID]?.liveTools.append(waitAct)
+                        let waitIdx = (activeRuns[targetChatID]?.liveTools.count ?? 1) - 1
+                        setRunStatus("Sign in on \(host) in the Browser pane, then click Continue…")
                         let t1 = Date()
                         let waitRes = await browser.waitForUserInBrowser(message: waitMsg)
                         waitAct.output = waitRes.output
                         waitAct.summary = waitRes.summary
                         waitAct.status = waitRes.ok ? .completed : .failed
                         waitAct.durationSeconds = Date().timeIntervalSince(t1)
-                        liveTools[waitIdx] = waitAct
+                        if let count = activeRuns[targetChatID]?.liveTools.count, waitIdx < count {
+                            activeRuns[targetChatID]?.liveTools[waitIdx] = waitAct
+                        }
                         if !waitRes.ok {
-                            draft = "I opened `\(host)` in the Browser pane and paused when it asked you to sign in. Once you're signed in and see the page you want to update, ask me to continue and I'll take it from there."
+                            activeRuns[targetChatID]?.draft = "I opened `\(host)` in the Browser pane and paused when it asked you to sign in. Once you're signed in and see the page you want to update, ask me to continue and I'll take it from there."
                             skipModelLoop = true
                         } else {
                             latestSnapshot = waitRes.output
@@ -2086,16 +2287,28 @@ struct CompareSlot: Identifiable, Sendable {
                     if !skipModelLoop && openRes.ok, let lastUserIdx = transcript.lastIndex(where: { ($0["role"] as? String) == "user" }) {
                         let existing = (transcript[lastUserIdx]["content"] as? String) ?? ""
                         transcript[lastUserIdx]["content"] = existing + "\n\n[LambDa Live Browser is ACTIVE and already opened the user's URL in the Browser pane. Disregard any earlier chat messages saying browser access was unavailable. Use `browser_click`, `browser_type`, `browser_select`, `browser_scroll`, `browser_inspect`, or `browser_wait_for_user` right now to complete the user's request.]\n\n" + latestSnapshot
-                        status = "Analyzing live \(host) page with \(displayLabel)…"
+                        if modelCaps.contains("vision") && (cloudSel != nil || effectiveCtxLen >= 16_384),
+                           let shot = await browser.captureAnnotatedScreenshotBase64() {
+                            var imgs = (transcript[lastUserIdx]["images"] as? [String]) ?? []
+                            imgs.append(shot)
+                            transcript[lastUserIdx]["images"] = imgs
+                        }
+                        setRunStatus("Analyzing live \(host) page with \(displayLabel)…")
                     }
                 }
 
                 let maxAgentTurns = skipModelLoop ? 0 : (useTools ? (canUseWebTools ? 20 : 12) : 1)
                 var turn = 0
+                var loopDetector = ToolLoopDetector()
 
                 while turn < maxAgentTurns {
                     turn += 1
                     try Task.checkCancellation()
+
+                    // Prune older multi-KB tool/browser outputs while keeping the latest 2 intact
+                    if turn > 1 {
+                        transcript = ContextBudget.pruneOlderToolOutputs(in: transcript, keepLatestFull: 2)
+                    }
 
                     let turnResult: TurnResult
                     if useAppleOnDevice {
@@ -2104,13 +2317,8 @@ struct CompareSlot: Identifiable, Sendable {
                             maxTokens: maxOut,
                             temperature: temp,
                             onContent: { chunk in
-                                self.draft += chunk
-                                if chunk.contains("```") {
-                                    let liveBlocks = MarkdownParser.extractCodeBlocks(from: self.draft)
-                                    if !liveBlocks.isEmpty {
-                                        self.selectedArtifactID = "live-code-\(liveBlocks.count - 1)"
-                                    }
-                                }
+                                bufferedDraft += chunk
+                                flushBufferedStream()
                             }
                         )
                     } else if let cloudSel {
@@ -2122,20 +2330,19 @@ struct CompareSlot: Identifiable, Sendable {
                             tools: useTools ? combinedToolSchemas : nil,
                             maxTokens: maxOut,
                             temperature: temp,
+                            onRetryNotice: { notice in
+                                setRunStatus(notice)
+                            },
                             onThinking: { chunk in
-                                self.liveThinking += chunk
-                                if self.draft.isEmpty && self.liveTools.isEmpty {
-                                    self.status = "Thinking via \(cloudSel.provider.shortName)…"
+                                bufferedThinking += chunk
+                                if (self.activeRuns[targetChatID]?.draft.isEmpty ?? true) && (self.activeRuns[targetChatID]?.liveTools.isEmpty ?? true) {
+                                    setRunStatus("Thinking via \(cloudSel.provider.shortName)…")
                                 }
+                                flushBufferedStream()
                             },
                             onContent: { chunk in
-                                self.draft += chunk
-                                if chunk.contains("```") {
-                                    let liveBlocks = MarkdownParser.extractCodeBlocks(from: self.draft)
-                                    if !liveBlocks.isEmpty {
-                                        self.selectedArtifactID = "live-code-\(liveBlocks.count - 1)"
-                                    }
-                                }
+                                bufferedDraft += chunk
+                                flushBufferedStream()
                             }
                         )
                     } else {
@@ -2146,26 +2353,24 @@ struct CompareSlot: Identifiable, Sendable {
                             tools: useTools ? combinedToolSchemas : nil,
                             supportsThinking: modelCaps.contains("thinking"),
                             reason: useReason,
-                            numCtx: ctxLen,
+                            numCtx: effectiveCtxLen,
                             numPredict: maxOut,
                             temperature: temp,
                             onThinking: { chunk in
-                                self.liveThinking += chunk
-                                if self.draft.isEmpty && self.liveTools.isEmpty {
-                                    self.status = "Thinking locally…"
+                                bufferedThinking += chunk
+                                if (self.activeRuns[targetChatID]?.draft.isEmpty ?? true) && (self.activeRuns[targetChatID]?.liveTools.isEmpty ?? true) {
+                                    setRunStatus("Thinking locally…")
                                 }
+                                flushBufferedStream()
                             },
                             onContent: { chunk in
-                                self.draft += chunk
-                                if chunk.contains("```") {
-                                    let liveBlocks = MarkdownParser.extractCodeBlocks(from: self.draft)
-                                    if !liveBlocks.isEmpty {
-                                        self.selectedArtifactID = "live-code-\(liveBlocks.count - 1)"
-                                    }
-                                }
+                                bufferedDraft += chunk
+                                flushBufferedStream()
                             }
                         )
                     }
+
+                    flushBufferedStream(force: true)
 
                     if let ec = turnResult.evalCount { finalTokenCount = (finalTokenCount ?? 0) + ec }
                     if let tps = turnResult.tokensPerSecond { finalTPS = tps }
@@ -2182,15 +2387,36 @@ struct CompareSlot: Identifiable, Sendable {
                         "tool_calls": turnResult.toolCalls.map(\.rawDict)
                     ])
 
-                    // Execute each requested tool call (workspace tools + find_symbol + MCP tools)
+                    var pendingAnnotatedScreenshot: String? = nil
+
+                    // Execute each requested tool call (with strict schema validation + loop detection)
                     for rawCall in turnResult.toolCalls {
                         try Task.checkCancellation()
-                        status = "Running \(rawCall.name)…"
+                        setRunStatus("Running \(rawCall.name)…")
+
+                        let validation = ToolCallValidator.validate(
+                            name: rawCall.name,
+                            arguments: rawCall.arguments,
+                            parseError: rawCall.parseError,
+                            schemas: combinedToolSchemas
+                        )
 
                         var activity: ToolActivity
                         var toolIndex: Int
 
-                        if AgentBrowserController.toolNames.contains(rawCall.name) {
+                        if !validation.isValid, let errMsg = validation.errorMessage {
+                            AppLogger.shared.warn("tool", "Validation rejected \(rawCall.name): \(errMsg)")
+                            activity = ToolActivity(
+                                id: rawCall.id,
+                                name: rawCall.name,
+                                summary: "Invalid args for \(rawCall.name)",
+                                argumentsJSON: rawCall.parseError ?? "{}",
+                                output: errMsg,
+                                status: .failed
+                            )
+                            activeRuns[targetChatID]?.liveTools.append(activity)
+                            toolIndex = (activeRuns[targetChatID]?.liveTools.count ?? 1) - 1
+                        } else if AgentBrowserController.toolNames.contains(rawCall.name) {
                             inspectorTab = .browser
                             settings.showRightPane = true
                             let argsData = try? JSONSerialization.data(withJSONObject: rawCall.arguments, options: [.sortedKeys])
@@ -2202,8 +2428,8 @@ struct CompareSlot: Identifiable, Sendable {
                                 argumentsJSON: argsJSON,
                                 status: .running
                             )
-                            liveTools.append(activity)
-                            toolIndex = liveTools.count - 1
+                            activeRuns[targetChatID]?.liveTools.append(activity)
+                            toolIndex = (activeRuns[targetChatID]?.liveTools.count ?? 1) - 1
                             let startT = Date()
 
                             func intArg(_ key: String) -> Int? {
@@ -2217,42 +2443,44 @@ struct CompareSlot: Identifiable, Sendable {
                             switch rawCall.name {
                             case "browser_open":
                                 let targetURL = (rawCall.arguments["url"] as? String) ?? ""
-                                status = "Opening \(URL(string: targetURL)?.host() ?? "website") in Browser…"
+                                setRunStatus("Opening \(URL(string: targetURL)?.host() ?? "website") in Browser…")
                                 let r = await browser.openURLForAgent(targetURL)
                                 res = (r.ok, r.output, r.summary)
                             case "browser_inspect":
-                                status = "Inspecting live Browser page…"
+                                setRunStatus("Inspecting live Browser page…")
                                 let snap = await browser.inspectCurrentPage()
                                 res = (true, snap.formatted, "Inspected \(snap.shortSummary.prefix(40))")
                             case "browser_click":
                                 let elID = intArg("element_id")
                                 let txt = rawCall.arguments["text"] as? String
-                                status = "Interacting with Browser…"
+                                setRunStatus("Interacting with Browser…")
                                 res = await browser.clickElement(elementID: elID, textFallback: txt)
                             case "browser_type":
                                 let elID = intArg("element_id") ?? -1
                                 let text = (rawCall.arguments["text"] as? String) ?? ""
                                 let submit = (rawCall.arguments["submit"] as? Bool) ?? false
-                                status = "Typing in Browser…"
+                                setRunStatus("Typing in Browser…")
                                 res = await browser.typeIntoElement(elementID: elID, text: text, submit: submit)
                             case "browser_select":
                                 let elID = intArg("element_id") ?? -1
                                 let opt = (rawCall.arguments["option"] as? String) ?? ""
-                                status = "Selecting option in Browser…"
+                                setRunStatus("Selecting option in Browser…")
                                 res = await browser.selectDropdownOption(elementID: elID, option: opt)
                             case "browser_scroll":
                                 let dir = (rawCall.arguments["direction"] as? String) ?? "down"
-                                status = "Scrolling Browser \(dir)…"
+                                setRunStatus("Scrolling Browser \(dir)…")
                                 res = await browser.scrollPage(direction: dir)
                             case "browser_back":
-                                status = "Going back in Browser…"
+                                setRunStatus("Going back in Browser…")
                                 res = await browser.goBackForAgent()
                             case "browser_wait_for_user":
                                 let msg = (rawCall.arguments["message"] as? String) ?? "Please complete this step in the Browser pane, then click Continue Agent."
-                                status = "Waiting for you in the Browser pane…"
+                                setRunStatus("Waiting for you in the Browser pane…")
                                 activity.status = .pendingApproval
                                 activity.summary = "Waiting for you in Browser"
-                                liveTools[toolIndex] = activity
+                                if let count = activeRuns[targetChatID]?.liveTools.count, toolIndex < count {
+                                    activeRuns[targetChatID]?.liveTools[toolIndex] = activity
+                                }
                                 res = await browser.waitForUserInBrowser(message: msg)
                             default:
                                 res = (false, "Unknown browser tool: \(rawCall.name)", "Unknown browser tool")
@@ -2262,7 +2490,15 @@ struct CompareSlot: Identifiable, Sendable {
                             activity.summary = res.summary
                             activity.status = res.ok ? .completed : .failed
                             activity.durationSeconds = Date().timeIntervalSince(startT)
-                            liveTools[toolIndex] = activity
+                            if let count = activeRuns[targetChatID]?.liveTools.count, toolIndex < count {
+                                activeRuns[targetChatID]?.liveTools[toolIndex] = activity
+                            }
+
+                            // Capture annotated vision screenshot on browser_open / browser_inspect when model supports vision
+                            if res.ok && (rawCall.name == "browser_open" || rawCall.name == "browser_inspect"),
+                               modelCaps.contains("vision") && (cloudSel != nil || effectiveCtxLen >= 16_384) {
+                                pendingAnnotatedScreenshot = await browser.captureAnnotatedScreenshotBase64()
+                            }
                         } else if rawCall.name == "web_search" || rawCall.name == "fetch_url" {
                             let isFetch = rawCall.name == "fetch_url"
                             let argKey = isFetch ? "url" : "query"
@@ -2276,9 +2512,9 @@ struct CompareSlot: Identifiable, Sendable {
                                 argumentsJSON: argVal,
                                 status: .running
                             )
-                            liveTools.append(activity)
-                            toolIndex = liveTools.count - 1
-                            status = isFetch ? "Reading \(hostLabel)…" : "Searching web for \"\(hostLabel)\"…"
+                            activeRuns[targetChatID]?.liveTools.append(activity)
+                            toolIndex = (activeRuns[targetChatID]?.liveTools.count ?? 1) - 1
+                            setRunStatus(isFetch ? "Reading \(hostLabel)…" : "Searching web for \"\(hostLabel)\"…")
                             let startT = Date()
                             do {
                                 let fetched = try await WebResearch.query(argVal, limit: isFast ? 4200 : 7500)
@@ -2296,7 +2532,9 @@ struct CompareSlot: Identifiable, Sendable {
                                 activity.status = .failed
                             }
                             activity.durationSeconds = Date().timeIntervalSince(startT)
-                            liveTools[toolIndex] = activity
+                            if let count = activeRuns[targetChatID]?.liveTools.count, toolIndex < count {
+                                activeRuns[targetChatID]?.liveTools[toolIndex] = activity
+                            }
                         } else if rawCall.name == "find_symbol", let root = workspaceRoot {
                             let q = (rawCall.arguments["query"] as? String) ?? ""
                             let snap = repoMap ?? RepoMap.build(in: root)
@@ -2306,8 +2544,8 @@ struct CompareSlot: Identifiable, Sendable {
                                 summary: "Find symbol \"\(q.prefix(40))\"",
                                 argumentsJSON: q, output: out, status: .completed
                             )
-                            liveTools.append(activity)
-                            toolIndex = liveTools.count - 1
+                            activeRuns[targetChatID]?.liveTools.append(activity)
+                            toolIndex = (activeRuns[targetChatID]?.liveTools.count ?? 1) - 1
                         } else if rawCall.name.hasPrefix("mcp__"), let mcpDesc = mcpHub.toolDescriptor(forNamespaced: rawCall.name) {
                             let argsData = try? JSONSerialization.data(withJSONObject: rawCall.arguments, options: [.sortedKeys])
                             let argsJSON = argsData.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
@@ -2316,23 +2554,28 @@ struct CompareSlot: Identifiable, Sendable {
                                 summary: "MCP \(mcpDesc.serverName).\(mcpDesc.toolName)",
                                 argumentsJSON: argsJSON, status: .pendingApproval
                             )
-                            liveTools.append(activity)
-                            toolIndex = liveTools.count - 1
-                            status = "Waiting for approval: \(activity.summary)"
-                            pendingApproval = PendingToolApproval(
+                            activeRuns[targetChatID]?.liveTools.append(activity)
+                            toolIndex = (activeRuns[targetChatID]?.liveTools.count ?? 1) - 1
+                            setRunStatus("Waiting for approval: \(activity.summary)")
+                            activeRuns[targetChatID]?.pendingApproval = PendingToolApproval(
                                 activity: activity,
                                 isCommand: true,
                                 commandText: "MCP [\(mcpDesc.serverName)] \(mcpDesc.toolName)(\(argsJSON.prefix(140)))"
                             )
+                            if settings.playBellSound {
+                                LambDaBell.ring(forNeedInput: true)
+                            }
                             let decision = await withCheckedContinuation { (cont: CheckedContinuation<ApprovalDecision, Never>) in
-                                self.approvalContinuation = cont
+                                self.activeRuns[targetChatID]?.approvalContinuation = cont
                             }
                             if decision == .reject {
                                 activity.status = .rejected
                                 activity.output = "Rejected by user."
                             } else {
                                 activity.status = .running
-                                liveTools[toolIndex] = activity
+                                if let count = activeRuns[targetChatID]?.liveTools.count, toolIndex < count {
+                                    activeRuns[targetChatID]?.liveTools[toolIndex] = activity
+                                }
                                 let hub = self.mcpHub
                                 let callName = rawCall.name
                                 let callArgs = rawCall.arguments
@@ -2351,7 +2594,9 @@ struct CompareSlot: Identifiable, Sendable {
                                     activity.status = .failed
                                 }
                             }
-                            liveTools[toolIndex] = activity
+                            if let count = activeRuns[targetChatID]?.liveTools.count, toolIndex < count {
+                                activeRuns[targetChatID]?.liveTools[toolIndex] = activity
+                            }
                         } else if let root = workspaceRoot {
                             let prepared = WorkspaceTools.prepareToolCall(
                                 id: rawCall.id,
@@ -2362,24 +2607,29 @@ struct CompareSlot: Identifiable, Sendable {
                             )
 
                             activity = prepared.activity
-                            liveTools.append(activity)
-                            toolIndex = liveTools.count - 1
+                            activeRuns[targetChatID]?.liveTools.append(activity)
+                            toolIndex = (activeRuns[targetChatID]?.liveTools.count ?? 1) - 1
 
                             if activity.unifiedDiff != nil || activity.name == "run_command" {
-                                selectedArtifactID = "tool-\(activity.id)"
-                                inspectorTab = .output
-                                settings.showRightPane = true
+                                if current == targetChatID {
+                                    selectedArtifactID = "tool-\(activity.id)"
+                                    inspectorTab = .output
+                                    settings.showRightPane = true
+                                }
                             }
 
                             if prepared.requiresApproval {
-                                status = "Waiting for approval: \(activity.summary)"
-                                pendingApproval = PendingToolApproval(
+                                setRunStatus("Waiting for approval: \(activity.summary)")
+                                activeRuns[targetChatID]?.pendingApproval = PendingToolApproval(
                                     activity: activity,
                                     isCommand: activity.name == "run_command",
                                     commandText: prepared.pendingCommand
                                 )
+                                if settings.playBellSound {
+                                    LambDaBell.ring(forNeedInput: true)
+                                }
                                 let decision = await withCheckedContinuation { (cont: CheckedContinuation<ApprovalDecision, Never>) in
-                                    self.approvalContinuation = cont
+                                    self.activeRuns[targetChatID]?.approvalContinuation = cont
                                 }
                                 switch decision {
                                 case .reject:
@@ -2387,7 +2637,9 @@ struct CompareSlot: Identifiable, Sendable {
                                     activity.output = "Rejected by user."
                                 case .approve, .approveAllEdits:
                                     activity.status = .running
-                                    liveTools[toolIndex] = activity
+                                    if let count = activeRuns[targetChatID]?.liveTools.count, toolIndex < count {
+                                        activeRuns[targetChatID]?.liveTools[toolIndex] = activity
+                                    }
                                     if let targetURL = prepared.targetURL, let newContent = prepared.pendingNewContent {
                                         do {
                                             try WorkspaceTools.commitFileWrite(targetURL: targetURL, content: newContent)
@@ -2397,7 +2649,7 @@ struct CompareSlot: Identifiable, Sendable {
                                             activity.output = "Failed to write file: \(error.localizedDescription)"
                                         }
                                     } else if let cmd = prepared.pendingCommand {
-                                        status = "Running `\(cmd.prefix(44))`…"
+                                        setRunStatus("Running `\(cmd.prefix(44))`…")
                                         let res = await WorkspaceTools.runShellCommand(cmd, in: root)
                                         activity.output = res.output
                                         activity.exitCode = res.exitCode
@@ -2405,7 +2657,9 @@ struct CompareSlot: Identifiable, Sendable {
                                         activity.status = res.exitCode == 0 ? .completed : .failed
                                     }
                                 }
-                                liveTools[toolIndex] = activity
+                                if let count = activeRuns[targetChatID]?.liveTools.count, toolIndex < count {
+                                    activeRuns[targetChatID]?.liveTools[toolIndex] = activity
+                                }
                             } else if activity.status == .running, let targetURL = prepared.targetURL, let newContent = prepared.pendingNewContent {
                                 do {
                                     try WorkspaceTools.commitFileWrite(targetURL: targetURL, content: newContent)
@@ -2414,42 +2668,80 @@ struct CompareSlot: Identifiable, Sendable {
                                     activity.status = .failed
                                     activity.output = "Failed to write file: \(error.localizedDescription)"
                                 }
-                                liveTools[toolIndex] = activity
+                                if let count = activeRuns[targetChatID]?.liveTools.count, toolIndex < count {
+                                    activeRuns[targetChatID]?.liveTools[toolIndex] = activity
+                                }
                             }
                         } else {
                             activity = ToolActivity(
                                 id: rawCall.id, name: rawCall.name, summary: "Unavailable tool \(rawCall.name)",
                                 argumentsJSON: "{}", output: "Error: No workspace folder attached.", status: .failed
                             )
-                            liveTools.append(activity)
-                            toolIndex = liveTools.count - 1
+                            activeRuns[targetChatID]?.liveTools.append(activity)
+                            toolIndex = (activeRuns[targetChatID]?.liveTools.count ?? 1) - 1
                         }
 
                         _ = toolIndex
+                        let stateSig = AgentBrowserController.toolNames.contains(rawCall.name)
+                            ? "\(browser.currentURLString)|\(browser.pageTitle)|\(activity.output.prefix(120))"
+                            : "\(activity.status.rawValue)|\(activity.output.prefix(120))"
+                        var toolContent = activity.output
+                        if let loopHint = loopDetector.recordAndCheck(
+                            name: rawCall.name,
+                            arguments: rawCall.arguments,
+                            failed: activity.status == .failed || activity.status == .rejected,
+                            stateSignature: stateSig
+                        ) {
+                            AppLogger.shared.warn("loop", loopHint)
+                            toolContent += "\n\n" + loopHint
+                        }
+
                         transcript.append([
                             "role": "tool",
                             "tool_name": rawCall.name,
                             "tool_call_id": rawCall.id,
-                            "content": activity.output
+                            "content": toolContent
+                        ])
+                    }
+
+                    // Attach at most ONE latest annotated browser screenshot for vision-capable models
+                    if let shot = pendingAnnotatedScreenshot {
+                        for ti in transcript.indices {
+                            if let content = transcript[ti]["content"] as? String,
+                               content.hasPrefix("[Annotated Browser Screenshot]") {
+                                transcript[ti]["images"] = nil
+                                transcript[ti]["content"] = "[Earlier browser screenshot removed to save context]"
+                            }
+                        }
+                        transcript.append([
+                            "role": "user",
+                            "content": "[Annotated Browser Screenshot] Blue numbered badges (#1, #2, ...) match the `element_id` numbers from `browser_inspect`. Use them to pick the exact control.",
+                            "images": [shot]
                         ])
                     }
 
                     // Separate any pre-tool commentary from post-tool final answer cleanly
-                    if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        draft += "\n\n"
+                    if let currentDraft = activeRuns[targetChatID]?.draft,
+                       !currentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        activeRuns[targetChatID]?.draft += "\n\n"
                     }
-                    status = "Synthesizing results…"
+                    setRunStatus("Synthesizing results…")
                 }
 
-                if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && liveTools.isEmpty {
-                    problem = "No answer returned. Try again or switch models."
+                flushBufferedStream(force: true)
+                let finalRunDraft = activeRuns[targetChatID]?.draft.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let finalRunTools = activeRuns[targetChatID]?.liveTools ?? []
+                if finalRunDraft.isEmpty && finalRunTools.isEmpty {
+                    setRunProblem("No answer returned. Try again or switch models.")
                 }
             } catch {
                 if !Task.isCancelled {
-                    problem = error.localizedDescription
+                    AppLogger.shared.error("chat", "Send failed thread=\(targetChatID.uuidString.prefix(8)): \(error.localizedDescription)")
+                    setRunProblem(error.localizedDescription)
                 }
             }
         }
+        activeRuns[targetChatID]?.job = runTask
     }
 
     nonisolated static func interactiveBrowserURL(in text: String) -> String? {
@@ -2482,36 +2774,10 @@ struct CompareSlot: Identifiable, Sendable {
         workspaceRoot: URL?,
         useTools: Bool,
         allowWebTools: Bool,
+        toolSchemas: [[String: Any]] = [],
+        maxContextTokens: Int = 8192,
         maxBytes: Int
     ) -> [[String: Any]] {
-        var reversedEntries: [[String: Any]] = []
-        var remaining = maxBytes
-
-        for (i, msg) in messages.reversed().enumerated() {
-            var text = msg.effectivePromptForModel
-            if i == 0 && !pages.isEmpty {
-                for (n, page) in pages.enumerated() {
-                    text += "\n\nSource [\(n + 1)] \(page.title)\n" + page.text
-                }
-            }
-            if text.utf8.count > remaining {
-                if i == 0 {
-                    // Always include latest user prompt even if slightly near cap
-                    text = String(text.prefix(remaining))
-                } else {
-                    break
-                }
-            }
-            remaining -= text.utf8.count
-
-            var entry: [String: Any] = ["role": msg.role, "content": text]
-            let images = msg.attachments?.compactMap(\.imageBase64) ?? []
-            if i == 0 && !images.isEmpty {
-                entry["images"] = images
-            }
-            reversedEntries.append(entry)
-        }
-
         let today = Date.now.formatted(date: .long, time: .omitted)
         var sysPrompt: String
         if !pages.isEmpty {
@@ -2586,6 +2852,42 @@ struct CompareSlot: Identifiable, Sendable {
         let trimmedCustom = customInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedCustom.isEmpty && pages.isEmpty {
             sysPrompt += "\n\nUser custom instructions:\n\(trimmedCustom)"
+        }
+
+        // Token-aware budget: strictly reserve system prompt + tool schemas + model reply budget
+        let sysTokens = ContextBudget.estimateTokens(sysPrompt) + 12
+        let schemaTokens = ContextBudget.estimateSchemaTokens(toolSchemas)
+        let reservedReplyTokens = min(maxContextTokens / 3, 2048)
+        var remainingTokens = max(600, maxContextTokens - sysTokens - schemaTokens - reservedReplyTokens)
+        var remainingBytes = maxBytes
+
+        var reversedEntries: [[String: Any]] = []
+        for (i, msg) in messages.reversed().enumerated() {
+            var text = msg.effectivePromptForModel
+            if i == 0 && !pages.isEmpty {
+                for (n, page) in pages.enumerated() {
+                    text += "\n\nSource [\(n + 1)] \(page.title)\n" + page.text
+                }
+            }
+            let images = i == 0 ? (msg.attachments?.compactMap(\.resolvedImageBase64) ?? []) : []
+            let msgTokens = ContextBudget.estimateTokens(text) + images.count * 512 + 8
+
+            if msgTokens > remainingTokens || text.utf8.count > remainingBytes {
+                if i == 0 {
+                    let allowedChars = max(400, min(remainingBytes, max(400, (remainingTokens - images.count * 512) * 3)))
+                    text = String(text.prefix(allowedChars))
+                } else {
+                    break
+                }
+            }
+            remainingTokens -= ContextBudget.estimateTokens(text) + images.count * 512 + 8
+            remainingBytes -= text.utf8.count
+
+            var entry: [String: Any] = ["role": msg.role, "content": text]
+            if !images.isEmpty {
+                entry["images"] = images
+            }
+            reversedEntries.append(entry)
         }
 
         reversedEntries.append(["role": "system", "content": sysPrompt])

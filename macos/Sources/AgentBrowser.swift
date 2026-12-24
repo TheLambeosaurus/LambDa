@@ -45,6 +45,7 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
     @Published var confirmEveryClick: Bool = false
     @Published var lastError: String? = nil
     @Published var visitedHistory: [BrowserVisit] = []
+    var onNeedsAttention: (() -> Void)? = nil
 
     private var navContinuation: CheckedContinuation<Void, Never>?
     private var userWaitContinuation: CheckedContinuation<BrowserUserDecision, Never>?
@@ -147,6 +148,63 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
                 self?.agentStatusText = "Cleared browser cookies & site data."
             }
         }
+    }
+
+    func captureAnnotatedScreenshotBase64() async -> String? {
+        _ = try? await evalJSString(Self.showNumberBadgesScript)
+        try? await Task.sleep(for: .milliseconds(80))
+        let cfg = WKSnapshotConfiguration()
+        cfg.afterScreenUpdates = true
+        let image: NSImage? = await withCheckedContinuation { cont in
+            webView.takeSnapshot(with: cfg) { img, _ in cont.resume(returning: img) }
+        }
+        _ = try? await evalJSString(Self.clearNumberBadgesScript)
+        guard let image, image.size.width > 0, image.size.height > 0 else { return nil }
+        let factor = min(1.0, 960.0 / max(image.size.width, image.size.height))
+        let targetSize = NSSize(width: max(1, image.size.width * factor), height: max(1, image.size.height * factor))
+        let scaled = NSImage(size: targetSize)
+        scaled.lockFocus()
+        image.draw(in: NSRect(origin: .zero, size: targetSize))
+        scaled.unlockFocus()
+        guard let tiff = scaled.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let jpg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.72]) else {
+            return nil
+        }
+        return jpg.base64EncodedString()
+    }
+
+    /// Waits for dynamic SPA DOM updates to become quiet via MutationObserver (falls back cleanly at maxMs).
+    func waitForDOMSettle(quietMs: Int = 260, maxMs: Int = 1800) async {
+        let script = """
+        return await new Promise(function(resolve) {
+          var done = false;
+          var finish = function() {
+            if (done) return;
+            done = true;
+            try { obs.disconnect(); } catch (_) {}
+            resolve('settled');
+          };
+          var quietTimer = setTimeout(finish, quietMs);
+          var maxTimer = setTimeout(finish, maxMs);
+          var obs = new MutationObserver(function() {
+            clearTimeout(quietTimer);
+            quietTimer = setTimeout(finish, quietMs);
+          });
+          try {
+            obs.observe(document.documentElement || document.body, { childList: true, subtree: true, attributes: true });
+          } catch (_) {
+            clearTimeout(maxTimer);
+            finish();
+          }
+        });
+        """
+        _ = try? await webView.callAsyncJavaScript(
+            script,
+            arguments: ["quietMs": quietMs, "maxMs": maxMs],
+            in: nil,
+            contentWorld: .page
+        )
     }
 
     func captureScreenshotPNG() async -> Data? {
@@ -372,15 +430,15 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
         addressBarText = url.absoluteString
 
         await loadAndWait(url: url, timeoutSeconds: 12)
-        try? await Task.sleep(for: .milliseconds(700))
+        await waitForDOMSettle(quietMs: 280, maxMs: 1800)
         // Follow immediate client-side / JS browser-check redirects (e.g. Amazon /nojavascript -> /ap/signin)
         for _ in 0..<4 {
             let cur = (webView.url?.absoluteString ?? "").lowercased()
             if webView.isLoading {
                 await waitForCurrentLoad(timeoutSeconds: 8)
-                try? await Task.sleep(for: .milliseconds(500))
+                await waitForDOMSettle(quietMs: 260, maxMs: 1400)
             } else if cur.contains("nojavascript") || cur.contains("verifying") {
-                try? await Task.sleep(for: .milliseconds(900))
+                try? await Task.sleep(for: .milliseconds(800))
             } else {
                 break
             }
@@ -503,6 +561,7 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
                 targetDescription: "Click \(tag): \"\(label)\"",
                 host: host
             )
+            onNeedsAttention?()
             let approved = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
                 actionApprovalContinuation = cont
             }
@@ -519,13 +578,13 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
         let clickPayload = jsonString(["id": resolvedID]) ?? "{}"
         _ = try? await evalJSString("(\(Self.performClickScript))(\(clickPayload))")
 
-        // Give navigation a moment to start, then await load completion if loading began
-        try? await Task.sleep(for: .milliseconds(450))
+        // Give navigation a moment to start, then await load completion or MutationObserver DOM settle
+        try? await Task.sleep(for: .milliseconds(220))
         if webView.isLoading {
             await waitForCurrentLoad(timeoutSeconds: 10)
-            try? await Task.sleep(for: .milliseconds(500))
+            await waitForDOMSettle(quietMs: 260, maxMs: 1600)
         } else {
-            try? await Task.sleep(for: .milliseconds(450))
+            await waitForDOMSettle(quietMs: 240, maxMs: 1400)
         }
         await clearHighlight()
 
@@ -553,13 +612,13 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
         }
 
         if submit {
-            try? await Task.sleep(for: .milliseconds(450))
+            try? await Task.sleep(for: .milliseconds(220))
             if webView.isLoading {
                 await waitForCurrentLoad(timeoutSeconds: 10)
             }
-            try? await Task.sleep(for: .milliseconds(400))
+            await waitForDOMSettle(quietMs: 240, maxMs: 1400)
         } else {
-            try? await Task.sleep(for: .milliseconds(250))
+            await waitForDOMSettle(quietMs: 150, maxMs: 600)
         }
         await clearHighlight()
 
@@ -581,7 +640,7 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
             let err = (obj["error"] as? String) ?? "Option '\(option)' not found."
             return (false, err, "Select failed")
         }
-        try? await Task.sleep(for: .milliseconds(350))
+        await waitForDOMSettle(quietMs: 220, maxMs: 1200)
         let chosen = (obj["chosen"] as? String) ?? option
         let snap = await inspectCurrentPage()
         agentStatusText = "Selected \"\(chosen.prefix(34))\""
@@ -628,6 +687,7 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
             ? "Complete the step in the browser below, then click Continue Agent."
             : cleanMsg
         agentStatusText = "Waiting for you in the browser…"
+        onNeedsAttention?()
 
         let decision = await withCheckedContinuation { (cont: CheckedContinuation<BrowserUserDecision, Never>) in
             userWaitContinuation = cont
@@ -789,22 +849,20 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
         completionHandler(false)
     }
 
-    // MARK: - Injected DOM Inspection & Interaction Scripts
+    // MARK: - Injected DOM Inspection & Interaction Scripts (Shadow DOM + Same-Origin Iframes)
 
     private static let inspectScript = #"""
     (function() {
       try {
-        var oldTags = document.querySelectorAll('[data-lambda-id]');
-        for (var i = 0; i < oldTags.length; i++) oldTags[i].removeAttribute('data-lambda-id');
+        window.__lambdaElements = {};
 
-        function isVisible(el) {
+        function isVisible(el, win) {
           if (!el || !el.getBoundingClientRect) return false;
-          var style = window.getComputedStyle(el);
+          var style = (win || window).getComputedStyle(el);
           if (!style || style.display === 'none' || style.visibility === 'hidden') return false;
           var r = el.getBoundingClientRect();
           if (r.width <= 2 || r.height <= 2) return false;
           if (parseFloat(style.opacity || '1') === 0) {
-            // Allow Amazon-style transparent click-capture inputs (e.g. .a-button-input, custom radios/checkboxes)
             var tag = (el.tagName || '').toLowerCase();
             if (tag === 'input' && style.pointerEvents !== 'none' && r.width >= 8 && r.height >= 8) return true;
             return false;
@@ -816,19 +874,23 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
           return String(s || '').replace(/\s+/g, ' ').trim().slice(0, maxLen || 120);
         }
 
-        function labelFor(el) {
+        function labelFor(el, rootDoc) {
+          var doc = rootDoc || el.ownerDocument || document;
           var aria = el.getAttribute('aria-label') || '';
           if (aria) return clean(aria, 100);
           var labelledBy = el.getAttribute('aria-labelledby');
           if (labelledBy) {
-            var lblEl = document.getElementById(labelledBy);
+            var rootNode = (el.getRootNode && el.getRootNode()) || doc;
+            var lblEl = (rootNode.getElementById && rootNode.getElementById(labelledBy)) || doc.getElementById(labelledBy);
             if (lblEl) return clean(lblEl.innerText || lblEl.textContent, 100);
           }
           if (el.id) {
-            var forLabel = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+            var rootNode2 = (el.getRootNode && el.getRootNode()) || doc;
+            var forLabel = (rootNode2.querySelector && rootNode2.querySelector('label[for="' + CSS.escape(el.id) + '"]'))
+              || doc.querySelector('label[for="' + CSS.escape(el.id) + '"]');
             if (forLabel) return clean(forLabel.innerText || forLabel.textContent, 100);
           }
-          var closestLabel = el.closest('label');
+          var closestLabel = el.closest && el.closest('label');
           if (closestLabel) {
             var lt = clean(closestLabel.innerText || closestLabel.textContent, 100);
             if (lt) return lt;
@@ -852,18 +914,59 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
           '[role="checkbox"]', '[role="menuitem"]', '[role="option"]', 'summary'
         ].join(',');
 
-        var nodes = Array.from(document.querySelectorAll(selector));
+        var collected = [];
+        var seen = new Set();
+        var extraTextChunks = [];
+
+        function walkRoot(root, ownerDoc, win, ox, oy, depth) {
+          if (!root || depth > 5) return;
+          try {
+            var matches = root.querySelectorAll(selector);
+            for (var i = 0; i < matches.length; i++) {
+              var m = matches[i];
+              if (seen.has(m)) continue;
+              seen.add(m);
+              if (!isVisible(m, win) || m.disabled) continue;
+              var r = m.getBoundingClientRect();
+              collected.push({ el: m, doc: ownerDoc, win: win, ox: ox, oy: oy, top: r.top + oy, bottom: r.bottom + oy });
+            }
+          } catch (_) {}
+
+          // Walk open Shadow DOM roots & same-origin iframes
+          try {
+            var all = root.querySelectorAll('*');
+            for (var j = 0; j < all.length && collected.length < 180; j++) {
+              var node = all[j];
+              if (node.shadowRoot) {
+                var srTxt = clean(node.shadowRoot.textContent || '', 400);
+                if (srTxt) extraTextChunks.push(srTxt);
+                walkRoot(node.shadowRoot, ownerDoc, win, ox, oy, depth + 1);
+              }
+              if ((node.tagName || '').toLowerCase() === 'iframe') {
+                try {
+                  var fDoc = node.contentDocument;
+                  var fWin = node.contentWindow;
+                  if (fDoc && fDoc.body && isVisible(node, win)) {
+                    var fr = node.getBoundingClientRect();
+                    var fTxt = clean(fDoc.body.innerText || '', 600);
+                    if (fTxt) extraTextChunks.push(fTxt);
+                    walkRoot(fDoc, fDoc, fWin, ox + fr.left, oy + fr.top, depth + 1);
+                  }
+                } catch (_) { /* cross-origin iframe safely skipped */ }
+              }
+            }
+          } catch (_) {}
+        }
+
+        walkRoot(document, document, window, 0, 0, 0);
+
         var inView = [];
         var offView = [];
         var vh = window.innerHeight || 800;
-
-        for (var j = 0; j < nodes.length; j++) {
-          var el = nodes[j];
-          if (!isVisible(el)) continue;
-          if (el.disabled) continue;
-          var rect = el.getBoundingClientRect();
-          if (rect.bottom >= -20 && rect.top <= vh + 20) inView.push(el);
-          else offView.push(el);
+        for (var j = 0; j < collected.length; j++) {
+          var item = collected[j];
+          if (item.bottom >= -20 && item.top <= vh + 20) inView.push(item);
+          else offView.push(item);
         }
 
         var ordered = inView.concat(offView).slice(0, 80);
@@ -871,16 +974,19 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
         var hasVisiblePassword = false;
 
         for (var k = 0; k < ordered.length; k++) {
-          var node = ordered[k];
+          var rec = ordered[k];
+          var node = rec.el;
           var id = k + 1;
-          node.setAttribute('data-lambda-id', String(id));
+          try { node.setAttribute('data-lambda-id', String(id)); } catch (_) {}
+          window.__lambdaElements[id] = rec;
+
           var tag = (node.tagName || '').toLowerCase();
           var type = (tag === 'input') ? ((node.type || 'text').toLowerCase()) : (node.getAttribute('role') || '');
           var ac = (node.getAttribute('autocomplete') || '').toLowerCase();
           var isSensitiveField = (type === 'password') || ac.indexOf('cc-') >= 0 || ac.indexOf('password') >= 0;
           if (type === 'password') hasVisiblePassword = true;
 
-          var lbl = labelFor(node);
+          var lbl = labelFor(node, rec.doc);
           var entry = { id: id, tag: tag, type: type, label: lbl };
 
           if (type === 'checkbox' || type === 'radio' || node.getAttribute('role') === 'radio' || node.getAttribute('role') === 'checkbox') {
@@ -903,7 +1009,9 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
           elements.push(entry);
         }
 
-        var bodyText = clean(document.body ? document.body.innerText : '', 4600);
+        var mainBodyText = clean(document.body ? document.body.innerText : '', 4200);
+        var combinedExtra = extraTextChunks.length ? (' ' + extraTextChunks.join(' ')) : '';
+        var bodyText = clean(mainBodyText + combinedExtra, 4600);
         var lowerTitle = (document.title || '').toLowerCase();
         var lowerURL = (location.href || '').toLowerCase();
         var lowerSample = bodyText.slice(0, 1200).toLowerCase();
@@ -953,21 +1061,36 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
 
     private static let locateAndHighlightScript = #"""
     function(args) {
+      var rec = null;
       var el = null;
-      if (args.id && args.id > 0) {
+      var ox = 0, oy = 0;
+      var doc = document;
+
+      if (args.id && args.id > 0 && window.__lambdaElements && window.__lambdaElements[args.id]) {
+        rec = window.__lambdaElements[args.id];
+        el = rec.el; ox = rec.ox || 0; oy = rec.oy || 0; doc = rec.doc || document;
+      }
+      if (!el && args.id && args.id > 0) {
         el = document.querySelector('[data-lambda-id="' + args.id + '"]');
       }
       if (!el && args.text) {
         var needle = String(args.text).toLowerCase().trim();
-        var tagged = document.querySelectorAll('[data-lambda-id]');
-        for (var i = 0; i < tagged.length; i++) {
-          var t = ((tagged[i].innerText || tagged[i].value || tagged[i].getAttribute('aria-label') || '') + '').toLowerCase().trim();
-          if (t && (t === needle || t.indexOf(needle) >= 0)) { el = tagged[i]; break; }
+        var map = window.__lambdaElements || {};
+        var keys = Object.keys(map);
+        for (var i = 0; i < keys.length; i++) {
+          var cand = map[keys[i]];
+          var n = cand && cand.el;
+          if (!n) continue;
+          var t = ((n.getAttribute('aria-label') || n.innerText || n.value || '') + '').toLowerCase().trim();
+          if (t && (t === needle || t.indexOf(needle) >= 0)) {
+            rec = cand; el = n; ox = cand.ox || 0; oy = cand.oy || 0; doc = cand.doc || document;
+            break;
+          }
         }
       }
       if (!el) return JSON.stringify({ found: false, error: 'No matching element found.' });
 
-      el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+      try { el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' }); } catch (_) {}
       var rect = el.getBoundingClientRect();
       var old = document.getElementById('lambda-agent-highlight');
       if (old) old.remove();
@@ -975,29 +1098,31 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
       var ring = document.createElement('div');
       ring.id = 'lambda-agent-highlight';
       ring.style.position = 'fixed';
-      ring.style.left = Math.max(2, rect.left - 4) + 'px';
-      ring.style.top = Math.max(2, rect.top - 4) + 'px';
+      ring.style.left = Math.max(2, rect.left + ox - 4) + 'px';
+      ring.style.top = Math.max(2, rect.top + oy - 4) + 'px';
       ring.style.width = (rect.width + 8) + 'px';
       ring.style.height = (rect.height + 8) + 'px';
-      ring.style.border = '3px solid #14b8a6';
+      ring.style.border = '3px solid #3b82f6';
       ring.style.borderRadius = '8px';
-      ring.style.boxShadow = '0 0 0 4px rgba(20, 184, 166, 0.28)';
-      ring.style.background = 'rgba(20, 184, 166, 0.10)';
+      ring.style.boxShadow = '0 0 0 4px rgba(59, 130, 246, 0.28)';
+      ring.style.background = 'rgba(59, 130, 246, 0.10)';
       ring.style.pointerEvents = 'none';
       ring.style.zIndex = '2147483647';
       document.documentElement.appendChild(ring);
 
-      var idVal = parseInt(el.getAttribute('data-lambda-id') || '-1', 10);
+      var idVal = parseInt(el.getAttribute('data-lambda-id') || String(args.id || -1), 10);
       function resolveLabel(node) {
         var aria = node.getAttribute('aria-label') || '';
         if (aria) return aria;
+        var rootNode = (node.getRootNode && node.getRootNode()) || doc;
         var lb = node.getAttribute('aria-labelledby');
         if (lb) {
-          var lbEl = document.getElementById(lb);
+          var lbEl = (rootNode.getElementById && rootNode.getElementById(lb)) || doc.getElementById(lb);
           if (lbEl) return lbEl.innerText || lbEl.textContent || '';
         }
         if (node.id) {
-          var fl = document.querySelector('label[for="' + CSS.escape(node.id) + '"]');
+          var fl = (rootNode.querySelector && rootNode.querySelector('label[for="' + CSS.escape(node.id) + '"]'))
+            || doc.querySelector('label[for="' + CSS.escape(node.id) + '"]');
           if (fl) return fl.innerText || fl.textContent || '';
         }
         var cl = node.closest && node.closest('label');
@@ -1020,12 +1145,14 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
 
     private static let performClickScript = #"""
     function(args) {
-      var el = document.querySelector('[data-lambda-id="' + args.id + '"]');
+      var rec = (window.__lambdaElements && window.__lambdaElements[args.id]) || null;
+      var el = (rec && rec.el) || document.querySelector('[data-lambda-id="' + args.id + '"]');
       if (!el) return 'missing';
+      var win = (rec && rec.win) || window;
       el.focus && el.focus();
-      var opts = { bubbles: true, cancelable: true, view: window };
-      el.dispatchEvent(new MouseEvent('mousedown', opts));
-      el.dispatchEvent(new MouseEvent('mouseup', opts));
+      var opts = { bubbles: true, cancelable: true, view: win };
+      el.dispatchEvent(new win.MouseEvent('mousedown', opts));
+      el.dispatchEvent(new win.MouseEvent('mouseup', opts));
       el.click();
       return 'clicked';
     }
@@ -1033,25 +1160,27 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
 
     private static let typeScript = #"""
     function(args) {
-      var el = document.querySelector('[data-lambda-id="' + args.id + '"]');
+      var rec = (window.__lambdaElements && window.__lambdaElements[args.id]) || null;
+      var el = (rec && rec.el) || document.querySelector('[data-lambda-id="' + args.id + '"]');
       if (!el) return JSON.stringify({ ok: false, error: 'Element [' + args.id + '] not found. Call browser_inspect first.' });
+      var win = (rec && rec.win) || window;
       var tag = (el.tagName || '').toLowerCase();
       var type = (el.type || '').toLowerCase();
       var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
       if (type === 'password' || ac.indexOf('password') >= 0 || ac.indexOf('cc-') >= 0) {
         return JSON.stringify({ ok: false, error: 'Blocked typing into sensitive/password field. Call browser_wait_for_user so the user can enter it directly.' });
       }
-      el.scrollIntoView({ behavior: 'instant', block: 'center' });
+      try { el.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
       el.focus();
-      var proto = (tag === 'textarea') ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+      var proto = (tag === 'textarea') ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
       var setter = Object.getOwnPropertyDescriptor(proto, 'value');
       if (setter && setter.set) setter.set.call(el, args.text);
       else el.value = args.text;
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
+      el.dispatchEvent(new win.Event('input', { bubbles: true }));
+      el.dispatchEvent(new win.Event('change', { bubbles: true }));
       if (args.submit) {
-        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
-        el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+        el.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+        el.dispatchEvent(new win.KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
         if (el.form) {
           if (el.form.requestSubmit) el.form.requestSubmit();
           else el.form.submit();
@@ -1064,10 +1193,12 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
 
     private static let selectScript = #"""
     function(args) {
-      var el = document.querySelector('[data-lambda-id="' + args.id + '"]');
+      var rec = (window.__lambdaElements && window.__lambdaElements[args.id]) || null;
+      var el = (rec && rec.el) || document.querySelector('[data-lambda-id="' + args.id + '"]');
       if (!el || (el.tagName || '').toLowerCase() !== 'select') {
         return JSON.stringify({ ok: false, error: 'Element [' + args.id + '] is not a <select> dropdown.' });
       }
+      var win = (rec && rec.win) || window;
       var needle = String(args.option || '').toLowerCase().trim();
       var match = null;
       for (var i = 0; i < el.options.length; i++) {
@@ -1086,10 +1217,56 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
       }
       if (!match) return JSON.stringify({ ok: false, error: 'Dropdown option "' + args.option + '" not found.' });
       el.value = match.value;
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
+      el.dispatchEvent(new win.Event('input', { bubbles: true }));
+      el.dispatchEvent(new win.Event('change', { bubbles: true }));
       return JSON.stringify({ ok: true, chosen: match.text || match.value });
     }
+    """#
+
+    private static let showNumberBadgesScript = #"""
+    (function() {
+      var old = document.getElementById('lambda-badge-layer');
+      if (old) old.remove();
+      var map = window.__lambdaElements || {};
+      var layer = document.createElement('div');
+      layer.id = 'lambda-badge-layer';
+      layer.style.position = 'fixed';
+      layer.style.inset = '0';
+      layer.style.pointerEvents = 'none';
+      layer.style.zIndex = '2147483646';
+      var vh = window.innerHeight || 800;
+      var vw = window.innerWidth || 1000;
+      Object.keys(map).slice(0, 45).forEach(function(k) {
+        var rec = map[k];
+        if (!rec || !rec.el) return;
+        var r = rec.el.getBoundingClientRect();
+        var top = r.top + (rec.oy || 0);
+        var left = r.left + (rec.ox || 0);
+        if (top < -5 || top > vh || left < -5 || left > vw) return;
+        var b = document.createElement('div');
+        b.textContent = k;
+        b.style.position = 'fixed';
+        b.style.left = Math.max(2, left) + 'px';
+        b.style.top = Math.max(2, top) + 'px';
+        b.style.padding = '1px 4px';
+        b.style.font = '700 10px -apple-system, sans-serif';
+        b.style.background = '#111827';
+        b.style.color = '#fff';
+        b.style.border = '1px solid #3b82f6';
+        b.style.borderRadius = '4px';
+        layer.appendChild(b);
+      });
+      document.documentElement.appendChild(layer);
+      return 'ok';
+    })();
+    """#
+
+    private static let clearNumberBadgesScript = #"""
+    (function() {
+      var old = document.getElementById('lambda-badge-layer');
+      if (old) old.remove();
+      return 'ok';
+    })();
     """#
 }
 

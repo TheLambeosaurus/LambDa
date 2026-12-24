@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION="3.9"
+VERSION="4.0"
 DIST_DIR="$(cd .. && pwd)/Dist"
 STAGE_DIR="$(mktemp -d)"
 DMG_RW="$STAGE_DIR/LambDa-rw.dmg"
@@ -34,7 +34,7 @@ if [ -f "Assets/DMGBackground.png" ]; then
 fi
 
 cat >"$CONTENT_DIR/How to Install.txt" <<'EOF'
-LambDa 3.9 — Full Codex Desktop UI/UX Parity + Live Browser for macOS!
+LambDa 4.0 — Reliability, Resilience & Codex Desktop Parity for macOS!
 ======================================================================
 
 REQUIREMENTS

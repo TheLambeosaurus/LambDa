@@ -8,8 +8,9 @@ Designed to serve both **everyday family use** (calm Everyday Mode, large readab
 
 ## Repository Layout
 
-- [`macos/`](macos/) — Native Universal macOS 14.0+ app (`arm64` + `x86_64`), build/DMG packaging scripts, and automated QA suites.
-- [`ios/`](ios/) — Native iOS 17.0+ iPhone & iPad companion app (`LambDa.xcodeproj`) with built-in Apple On-Device private AI (iOS 26+), native Web Research toggle, Everyday & Code modes, Privacy Badges, Camera & Photo Picker, Voice Dictation, Read Aloud, Free Online AI, and Home Mac Ollama Wi-Fi bridge.
+- [`Shared/LambDaCore/`](Shared/LambDaCore/) — Shared cross-platform Swift Package (macOS & iOS) for streaming `<think>` parsing, token-aware context budgeting & tool-output pruning, strict tool-call JSON validation, agent loop detection, retry backoff policies, inter-token stall watchdogs, and redacted diagnostics (`swift test`).
+- [`macos/`](macos/) — Native Universal macOS 14.0+ app (`arm64` + `x86_64`), Apple Keychain storage, off-main-thread backup-protected persistence, per-thread run isolation, Shadow DOM / iframe / vision Live Browser, build/DMG packaging scripts, and automated QA suites.
+- [`ios/`](ios/) — Native iOS 17.0+ iPhone & iPad companion app (`LambDa.xcodeproj`) with Apple Keychain storage, automatic retry & stall recovery, built-in Apple On-Device private AI (iOS 26+), native Web Research toggle, Everyday & Code modes, Privacy Badges, Camera & Photo Picker, Voice Dictation, Read Aloud, Free Online AI, and Home Mac Ollama Wi-Fi bridge.
 
 ## Install on macOS
 
@@ -25,7 +26,7 @@ Designed to serve both **everyday family use** (calm Everyday Mode, large readab
 cd macos
 ./package-dmg.sh
 ```
-Outputs `Dist/LambDa-3.9.dmg`, `Dist/LambDa-3.9.zip`, and installs `~/Applications/LambDa.app`.
+Outputs `Dist/LambDa-4.0.dmg`, `Dist/LambDa-4.0.zip`, and installs `~/Applications/LambDa.app`.
 
 ### iPhone / iPad
 Open `ios/LambDa.xcodeproj` in Xcode (see [`ios/Install on iPhone.md`](ios/Install%20on%20iPhone.md)).

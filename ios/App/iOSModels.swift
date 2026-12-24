@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 enum LambDaIssue: LocalizedError, Sendable {
     case message(String)
@@ -280,9 +281,10 @@ struct IOSSettings: Codable, Equatable, Sendable {
     var homeMacOllamaURL: String = ""
     var autoReadAloud: Bool = false
     var allowWebSearch: Bool = true
+    var playBellSound: Bool = true
 
     enum CodingKeys: String, CodingKey {
-        case selectedModelID, appMode, textScale, homeMacOllamaURL, autoReadAloud, allowWebSearch
+        case selectedModelID, appMode, textScale, homeMacOllamaURL, autoReadAloud, allowWebSearch, playBellSound
     }
 
     init() {}
@@ -295,10 +297,13 @@ struct IOSSettings: Codable, Equatable, Sendable {
         homeMacOllamaURL = try c.decodeIfPresent(String.self, forKey: .homeMacOllamaURL) ?? ""
         autoReadAloud = try c.decodeIfPresent(Bool.self, forKey: .autoReadAloud) ?? false
         allowWebSearch = try c.decodeIfPresent(Bool.self, forKey: .allowWebSearch) ?? true
+        playBellSound = try c.decodeIfPresent(Bool.self, forKey: .playBellSound) ?? true
     }
 }
 
 enum IOSStorage {
+    private static let keychainService = "com.trentonrobison.lambda.ios.provider-keys"
+
     static var folder: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
@@ -308,26 +313,116 @@ enum IOSStorage {
     }
 
     static var chatsURL: URL { folder.appending(path: "chats.json") }
+    static var chatsBackupURL: URL { folder.appending(path: "chats.json.bak") }
     static var settingsURL: URL { folder.appending(path: "settings.json") }
     static var keysURL: URL { folder.appending(path: "keys.json") }
 
+    static func loadChatsWithBackupRecovery() -> [IOSChat] {
+        if let data = try? Data(contentsOf: chatsURL),
+           let dec = try? JSONDecoder().decode([IOSChat].self, from: data), !dec.isEmpty {
+            return dec
+        }
+        if let data = try? Data(contentsOf: chatsBackupURL),
+           let dec = try? JSONDecoder().decode([IOSChat].self, from: data), !dec.isEmpty {
+            return dec
+        }
+        return [IOSChat()]
+    }
+
+    static func saveChats(_ chats: [IOSChat]) {
+        guard let data = try? JSONEncoder().encode(chats) else { return }
+        let fm = FileManager.default
+        if fm.fileExists(atPath: chatsURL.path) {
+            try? fm.removeItem(at: chatsBackupURL)
+            try? fm.copyItem(at: chatsURL, to: chatsBackupURL)
+        }
+        try? data.write(to: chatsURL, options: [.atomic, .completeFileProtection])
+    }
+
+    private static func keychainLoad(account: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var out: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess,
+              let data = out as? Data,
+              let str = String(data: data, encoding: .utf8), !str.isEmpty else { return nil }
+        return str
+    }
+
+    @discardableResult
+    private static func keychainSave(_ value: String, account: String) -> Bool {
+        guard let data = value.data(using: .utf8) else { return false }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: account
+        ]
+        let attrs: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
+        ]
+        if SecItemUpdate(query as CFDictionary, attrs as CFDictionary) == errSecSuccess { return true }
+        var add = query
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+    }
+
+    private static func keychainDelete(account: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+
     static func loadKeys() -> [IOSProviderID: String] {
-        guard let data = try? Data(contentsOf: keysURL),
-              let raw = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
         var out: [IOSProviderID: String] = [:]
-        for (k, v) in raw where !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            if let pid = IOSProviderID(rawValue: k) { out[pid] = v }
+        for p in IOSProviderID.allCases where p.isCloud {
+            if let k = keychainLoad(account: p.rawValue) {
+                out[p] = k
+            }
+        }
+        // Automatic one-time migration from legacy keys.json into Apple Keychain
+        if let data = try? Data(contentsOf: keysURL),
+           let raw = try? JSONDecoder().decode([String: String].self, from: data) {
+            var allMigrated = true
+            for (k, v) in raw {
+                let clean = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !clean.isEmpty, let pid = IOSProviderID(rawValue: k) else { continue }
+                if out[pid] == nil {
+                    out[pid] = clean
+                    if !keychainSave(clean, account: pid.rawValue) { allMigrated = false }
+                }
+            }
+            if allMigrated {
+                try? FileManager.default.removeItem(at: keysURL)
+            }
         }
         return out
     }
 
     static func saveKeys(_ keys: [IOSProviderID: String]) {
-        var raw: [String: String] = [:]
-        for (k, v) in keys {
-            let clean = v.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !clean.isEmpty { raw[k.rawValue] = clean }
+        var fallback: [String: String] = [:]
+        var allKeychainOK = true
+        for p in IOSProviderID.allCases where p.isCloud {
+            let clean = (keys[p] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if clean.isEmpty {
+                keychainDelete(account: p.rawValue)
+            } else {
+                fallback[p.rawValue] = clean
+                if !keychainSave(clean, account: p.rawValue) { allKeychainOK = false }
+            }
         }
-        if let data = try? JSONEncoder().encode(raw) {
+        if allKeychainOK {
+            try? FileManager.default.removeItem(at: keysURL)
+        } else if let data = try? JSONEncoder().encode(fallback) {
             try? data.write(to: keysURL, options: [.atomic, .completeFileProtection])
         }
     }

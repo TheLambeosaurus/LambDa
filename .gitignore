@@ -1,5 +1,7 @@
 .DS_Store
 Dist/
+.build/
+.swiftpm/
 *.log
 macos/check
 macos/webcheck
