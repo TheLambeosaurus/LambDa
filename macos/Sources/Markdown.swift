@@ -90,6 +90,10 @@ enum MarkdownBlock: Identifiable, Hashable {
     case paragraph(text: String, index: Int)
     case code(language: String, filename: String?, code: String, index: Int)
     case blockquote(text: String, index: Int)
+    case callout(kind: CalloutKind, text: String, index: Int)
+    case math(latex: String, index: Int)
+    case checklist(items: [ChecklistItem], index: Int)
+    case details(summary: String, body: String, index: Int)
     case list(ordered: Bool, items: [String], index: Int)
     case table(headers: [String], rows: [[String]], index: Int)
     case divider(index: Int)
@@ -97,7 +101,9 @@ enum MarkdownBlock: Identifiable, Hashable {
     var id: Int {
         switch self {
         case .heading(_, _, let i), .paragraph(_, let i), .code(_, _, _, let i),
-             .blockquote(_, let i), .list(_, _, let i), .table(_, _, let i), .divider(let i):
+             .blockquote(_, let i), .callout(_, _, let i), .math(_, let i),
+             .checklist(_, let i), .details(_, _, let i),
+             .list(_, _, let i), .table(_, _, let i), .divider(let i):
             return i
         }
     }
@@ -162,6 +168,66 @@ enum MarkdownParser {
                 continue
             }
 
+            // Collapsible <details><summary>...</summary>...</details>
+            if trimmed.lowercased().hasPrefix("<details") {
+                var detailLines: [String] = [line]
+                i += 1
+                var foundClose = trimmed.lowercased().contains("</details>")
+                while i < lines.count && !foundClose {
+                    let cur = lines[i]
+                    detailLines.append(cur)
+                    if cur.lowercased().contains("</details>") { foundClose = true }
+                    i += 1
+                }
+                let joined = detailLines.joined(separator: "\n")
+                var summary = "Details"
+                var body = joined
+                if let sStart = joined.range(of: "<summary>", options: .caseInsensitive),
+                   let sEnd = joined.range(of: "</summary>", options: .caseInsensitive),
+                   sStart.upperBound <= sEnd.lowerBound {
+                    summary = String(joined[sStart.upperBound..<sEnd.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let afterSummary = String(joined[sEnd.upperBound...])
+                    if let dEnd = afterSummary.range(of: "</details>", options: [.caseInsensitive, .backwards]) {
+                        body = String(afterSummary[..<dEnd.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    } else {
+                        body = afterSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                }
+                blocks.append(.details(summary: summary.isEmpty ? "Details" : summary, body: body, index: nextIndex()))
+                continue
+            }
+
+            // Display Math Block: $$ ... $$ or \[ ... \]
+            if trimmed.hasPrefix("$$") || trimmed.hasPrefix("\\[") {
+                let isBracket = trimmed.hasPrefix("\\[")
+                let closeTok = isBracket ? "\\]" : "$$"
+                let afterOpen = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                if !afterOpen.isEmpty && afterOpen.hasSuffix(closeTok) && afterOpen.count >= closeTok.count {
+                    let expr = String(afterOpen.dropLast(closeTok.count)).trimmingCharacters(in: .whitespaces)
+                    blocks.append(.math(latex: expr, index: nextIndex()))
+                    i += 1
+                    continue
+                }
+                var mathLines: [String] = []
+                if !afterOpen.isEmpty { mathLines.append(afterOpen) }
+                i += 1
+                while i < lines.count {
+                    let curTrim = lines[i].trimmingCharacters(in: .whitespaces)
+                    if curTrim == closeTok {
+                        i += 1
+                        break
+                    } else if curTrim.hasSuffix(closeTok) {
+                        mathLines.append(String(curTrim.dropLast(closeTok.count)))
+                        i += 1
+                        break
+                    }
+                    mathLines.append(lines[i])
+                    i += 1
+                }
+                blocks.append(.math(latex: mathLines.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines), index: nextIndex()))
+                continue
+            }
+
             // Horizontal rule
             if trimmed == "---" || trimmed == "***" || trimmed == "___" {
                 blocks.append(.divider(index: nextIndex()))
@@ -169,14 +235,14 @@ enum MarkdownParser {
                 continue
             }
 
-            // Heading (# to ####)
+            // Heading (# to ######)
             if let heading = parseHeading(trimmed) {
                 blocks.append(.heading(level: heading.level, text: heading.text, index: nextIndex()))
                 i += 1
                 continue
             }
 
-            // Blockquote
+            // Blockquote OR GitHub-Style Alert Callout (> [!NOTE], > [!TIP], > [!IMPORTANT], > [!WARNING], > [!CAUTION])
             if trimmed.hasPrefix(">") {
                 var qLines: [String] = []
                 while i < lines.count {
@@ -188,7 +254,15 @@ enum MarkdownParser {
                         i += 1
                     } else { break }
                 }
-                blocks.append(.blockquote(text: qLines.joined(separator: "\n"), index: nextIndex()))
+                if let firstLine = qLines.first, let callout = parseCalloutHeader(firstLine) {
+                    let rest = Array(qLines.dropFirst())
+                    var bodyParts: [String] = []
+                    if !callout.remainder.isEmpty { bodyParts.append(callout.remainder) }
+                    bodyParts.append(contentsOf: rest)
+                    blocks.append(.callout(kind: callout.kind, text: bodyParts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines), index: nextIndex()))
+                } else {
+                    blocks.append(.blockquote(text: qLines.joined(separator: "\n"), index: nextIndex()))
+                }
                 continue
             }
 
@@ -207,11 +281,27 @@ enum MarkdownParser {
                 continue
             }
 
+            // Task Checklist (- [x] / - [ ])
+            if let firstCheck = parseChecklistItem(trimmed) {
+                var items: [ChecklistItem] = [firstCheck]
+                i += 1
+                while i < lines.count {
+                    let t = lines[i].trimmingCharacters(in: .whitespaces)
+                    if let nextCheck = parseChecklistItem(t) {
+                        items.append(nextCheck)
+                        i += 1
+                    } else { break }
+                }
+                blocks.append(.checklist(items: items, index: nextIndex()))
+                continue
+            }
+
             // Unordered list
             if isUnorderedListItem(trimmed) {
                 var items: [String] = []
                 while i < lines.count {
                     let t = lines[i].trimmingCharacters(in: .whitespaces)
+                    if parseChecklistItem(t) != nil { break }
                     if isUnorderedListItem(t) {
                         items.append(String(t.dropFirst(2)).trimmingCharacters(in: .whitespaces))
                         i += 1
@@ -248,7 +338,8 @@ enum MarkdownParser {
                 let cur = lines[i]
                 let t = cur.trimmingCharacters(in: .whitespaces)
                 if t.isEmpty || t.hasPrefix("```") || t.hasPrefix("~~~") || t.hasPrefix(">")
-                    || parseHeading(t) != nil || isUnorderedListItem(t) || parseOrderedListItem(t) != nil
+                    || t.hasPrefix("$$") || t.hasPrefix("\\[") || t.lowercased().hasPrefix("<details")
+                    || parseHeading(t) != nil || parseChecklistItem(t) != nil || isUnorderedListItem(t) || parseOrderedListItem(t) != nil
                     || t == "---" || t == "***" || t == "___"
                     || (t.contains("|") && i + 1 < lines.count && isTableSeparator(lines[i + 1])) {
                     break
@@ -304,6 +395,30 @@ enum MarkdownParser {
         let idx = line.index(line.startIndex, offsetBy: level)
         guard idx < line.endIndex && line[idx] == " " else { return nil }
         return (level, String(line[line.index(after: idx)...]).trimmingCharacters(in: .whitespaces))
+    }
+
+    private static func parseCalloutHeader(_ line: String) -> (kind: CalloutKind, remainder: String)? {
+        let t = line.trimmingCharacters(in: .whitespaces)
+        for kind in [CalloutKind.note, .tip, .important, .warning, .caution] {
+            let tag = "[!\(kind.rawValue)]"
+            if t.uppercased().hasPrefix(tag) {
+                let rem = String(t.dropFirst(tag.count)).trimmingCharacters(in: .whitespaces)
+                return (kind, rem)
+            }
+        }
+        return nil
+    }
+
+    private static func parseChecklistItem(_ line: String) -> ChecklistItem? {
+        guard line.hasPrefix("- [") || line.hasPrefix("* [") else { return nil }
+        let rest = String(line.dropFirst(2))
+        if rest.hasPrefix("[x] ") || rest.hasPrefix("[X] ") {
+            return ChecklistItem(checked: true, text: String(rest.dropFirst(4)).trimmingCharacters(in: .whitespaces))
+        }
+        if rest.hasPrefix("[ ] ") {
+            return ChecklistItem(checked: false, text: String(rest.dropFirst(4)).trimmingCharacters(in: .whitespaces))
+        }
+        return nil
     }
 
     private static func isUnorderedListItem(_ line: String) -> Bool {
@@ -504,10 +619,15 @@ private enum MarkdownSegment: Identifiable {
     case prose(id: Int, blocks: [MarkdownBlock])
     case code(id: Int, language: String, filename: String?, code: String)
     case table(id: Int, headers: [String], rows: [[String]])
+    case callout(id: Int, kind: CalloutKind, text: String)
+    case math(id: Int, latex: String)
+    case checklist(id: Int, items: [ChecklistItem])
+    case details(id: Int, summary: String, body: String)
 
     var id: Int {
         switch self {
-        case .prose(let i, _), .code(let i, _, _, _), .table(let i, _, _):
+        case .prose(let i, _), .code(let i, _, _, _), .table(let i, _, _),
+             .callout(let i, _, _), .math(let i, _), .checklist(let i, _), .details(let i, _, _):
             return i
         }
     }
@@ -525,7 +645,7 @@ enum MarkdownAttributedBuilder {
             case .blockquote(let t, _): return "q:\(t)"
             case .list(let o, let items, _): return "l\(o ? 1 : 0):\(items.joined(separator: "\u{001F}"))"
             case .divider: return "div"
-            case .code, .table: return ""
+            case .code, .table, .callout, .math, .checklist, .details: return ""
             }
         }.joined(separator: "\u{001E}")
         return MarkdownRenderCache.shared.prose(forKey: cacheKey) {
@@ -602,7 +722,7 @@ enum MarkdownAttributedBuilder {
                     .paragraphStyle: para
                 ]))
 
-            case .code, .table:
+            case .code, .table, .callout, .math, .checklist, .details:
                 break
             }
         }
@@ -643,11 +763,13 @@ enum MarkdownAttributedBuilder {
         paragraphStyle: NSParagraphStyle
     ) -> NSAttributedString {
         let baseFont = NSFont.systemFont(ofSize: fontSize, weight: baseWeight)
+        // Render clean inline LaTeX ($...$ or \(...\)) without touching prices like $100
+        let processedRaw = formatInlineMathTokens(raw)
         guard let parsed = try? AttributedString(
-            markdown: raw,
+            markdown: processedRaw,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         ) else {
-            return NSAttributedString(string: raw, attributes: [
+            return NSAttributedString(string: processedRaw, attributes: [
                 .font: baseFont,
                 .foregroundColor: color,
                 .paragraphStyle: paragraphStyle
@@ -707,6 +829,34 @@ enum MarkdownAttributedBuilder {
             }
         }
         return out
+    }
+
+    private static let inlineParenMathRx = try? NSRegularExpression(pattern: #"\\\((.+?)\\\)"#)
+    private static let inlineDollarMathRx = try? NSRegularExpression(pattern: #"(?<!\\)\$([^\s$][^$]{0,80}?)\$"#)
+
+    private static func formatInlineMathTokens(_ raw: String) -> String {
+        guard raw.contains("$") || raw.contains("\\(") else { return raw }
+        var s = raw
+        if let rx = inlineParenMathRx {
+            let matches = rx.matches(in: s, range: NSRange(location: 0, length: (s as NSString).length)).reversed()
+            for m in matches {
+                let inner = (s as NSString).substring(with: m.range(at: 1))
+                s = (s as NSString).replacingCharacters(in: m.range, with: MathFormatter.pretty(inner))
+            }
+        }
+        if let rx = inlineDollarMathRx {
+            let matches = rx.matches(in: s, range: NSRange(location: 0, length: (s as NSString).length)).reversed()
+            for m in matches {
+                let inner = (s as NSString).substring(with: m.range(at: 1))
+                // Only convert if it actually contains math symbols/operators (never currency like "$50 to $100")
+                let looksMath = inner.contains("\\") || inner.contains("^") || inner.contains("_")
+                    || inner.contains("=") || inner.contains("+") || inner.contains("/")
+                if looksMath {
+                    s = (s as NSString).replacingCharacters(in: m.range, with: MathFormatter.pretty(inner))
+                }
+            }
+        }
+        return s
     }
 }
 
@@ -876,6 +1026,22 @@ struct MarkdownView: View {
                 flushProse()
                 out.append(.table(id: segIdx, headers: headers, rows: rows))
                 segIdx += 1
+            case .callout(let kind, let text, _):
+                flushProse()
+                out.append(.callout(id: segIdx, kind: kind, text: text))
+                segIdx += 1
+            case .math(let latex, _):
+                flushProse()
+                out.append(.math(id: segIdx, latex: latex))
+                segIdx += 1
+            case .checklist(let items, _):
+                flushProse()
+                out.append(.checklist(id: segIdx, items: items))
+                segIdx += 1
+            case .details(let summary, let body, _):
+                flushProse()
+                out.append(.details(id: segIdx, summary: summary, body: body))
+                segIdx += 1
             default:
                 pendingProse.append(block)
             }
@@ -898,12 +1064,35 @@ struct MarkdownView: View {
                     )
 
                 case .code(_, let lang, let filename, let code):
-                    CodeBlockCard(
-                        language: lang,
-                        filename: filename,
-                        code: code,
-                        onOpenInOutput: onOpenCodeInOutput
-                    )
+                    let lowerLang = lang.lowercased()
+                    if lowerLang == "svg" || (lowerLang.isEmpty && code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("<svg")) {
+                        InlineSVGPreviewCard(svgCode: code, filename: filename)
+                    } else if lowerLang == "mermaid" {
+                        InlineMermaidDiagramCard(mermaidCode: code)
+                    } else if lowerLang == "chart", let spec = InlineChartSpec.parse(code) {
+                        InlineChartCard(rawJSON: code, spec: spec)
+                    } else if lowerLang == "html" || lowerLang == "htm" {
+                        InlineHTMLWidgetCard(htmlCode: code, filename: filename, onOpenInOutput: onOpenCodeInOutput)
+                    } else {
+                        CodeBlockCard(
+                            language: lang,
+                            filename: filename,
+                            code: code,
+                            onOpenInOutput: onOpenCodeInOutput
+                        )
+                    }
+
+                case .callout(_, let kind, let text):
+                    CalloutCard(kind: kind, text: text, onOpenURL: onOpenURL)
+
+                case .math(_, let latex):
+                    MathEquationCard(latex: latex)
+
+                case .checklist(_, let items):
+                    ChecklistBlockView(items: items, onOpenURL: onOpenURL)
+
+                case .details(_, let summary, let body):
+                    CollapsibleDetailsCard(summary: summary, bodyMarkdown: body, onOpenURL: onOpenURL, onOpenCodeInOutput: onOpenCodeInOutput)
 
                 case .table(_, let headers, let rows):
                     ScrollView(.horizontal, showsIndicators: true) {

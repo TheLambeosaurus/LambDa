@@ -212,19 +212,35 @@ actor ChatPersistenceActor {
         var compactChats = rawChats
         for ci in compactChats.indices {
             for mi in compactChats[ci].messages.indices {
-                guard var atts = compactChats[ci].messages[mi].attachments else { continue }
-                var mutated = false
-                for ai in atts.indices {
-                    if let b64 = atts[ai].imageBase64, b64.count > 8_192, atts[ai].imageFilename == nil {
-                        if let filename = AttachmentDiskStore.saveBase64Image(b64, id: atts[ai].id) {
-                            atts[ai].imageFilename = filename
-                            atts[ai].imageBase64 = nil
-                            mutated = true
+                if var atts = compactChats[ci].messages[mi].attachments {
+                    var mutated = false
+                    for ai in atts.indices {
+                        if let b64 = atts[ai].imageBase64, b64.count > 8_192, atts[ai].imageFilename == nil {
+                            if let filename = AttachmentDiskStore.saveBase64Image(b64, id: atts[ai].id) {
+                                atts[ai].imageFilename = filename
+                                atts[ai].imageBase64 = nil
+                                mutated = true
+                            }
                         }
                     }
+                    if mutated {
+                        compactChats[ci].messages[mi].attachments = atts
+                    }
                 }
-                if mutated {
-                    compactChats[ci].messages[mi].attachments = atts
+                if var imgs = compactChats[ci].messages[mi].generatedImages {
+                    var mutatedImgs = false
+                    for gi in imgs.indices {
+                        if let b64 = imgs[gi].imageBase64, b64.count > 8_192, imgs[gi].imageFilename == nil {
+                            if let filename = AttachmentDiskStore.saveBase64Image(b64, id: imgs[gi].id) {
+                                imgs[gi].imageFilename = filename
+                                imgs[gi].imageBase64 = nil
+                                mutatedImgs = true
+                            }
+                        }
+                    }
+                    if mutatedImgs {
+                        compactChats[ci].messages[mi].generatedImages = imgs
+                    }
                 }
             }
         }

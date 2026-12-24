@@ -840,6 +840,9 @@ struct Main: View {
             .onChange(of: d.liveTools.count) {
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
+            .onChange(of: d.liveImages.count) {
+                proxy.scrollTo("bottom", anchor: .bottom)
+            }
             .onChange(of: d.running) {
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
@@ -932,6 +935,7 @@ struct Main: View {
             }
 
             let starters: [(String, String, String)] = isEverydayMode ? [
+                ("Draw a picture", "paintbrush.pointed", "Draw a colorful parrot sitting on a tropical branch"),
                 ("Write a message", "envelope", "Help me write a warm, clear message about "),
                 ("Browse & complete a web task", "safari", "Open this link in the browser and help me "),
                 ("Explain something simply", "lightbulb", "Explain this in simple everyday language: ")
@@ -1121,14 +1125,25 @@ struct Main: View {
                 }
             }
 
-            // Rich Markdown Body directly on the Quiet Canvas
-            MarkdownView(
-                text: msg.content,
-                onOpenURL: { d.openURLInBrowser($0) },
-                onOpenCodeInOutput: { lang, filename, code in
-                    focusCodeInRightPane(messageID: msg.id, language: lang, filename: filename, code: code)
+            // Inline Generated / Drawn Pictures right inside the chat bubble
+            if let images = msg.generatedImages, !images.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(images) { record in
+                        GeneratedImageCard(record: record)
+                    }
                 }
-            )
+            }
+
+            // Rich Markdown Body directly on the Quiet Canvas
+            if !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                MarkdownView(
+                    text: msg.content,
+                    onOpenURL: { d.openURLInBrowser($0) },
+                    onOpenCodeInOutput: { lang, filename, code in
+                        focusCodeInRightPane(messageID: msg.id, language: lang, filename: filename, code: code)
+                    }
+                )
+            }
 
             // Codex Turn Diff Summary Footer (when files were modified in this turn)
             let undoCount = d.undoableFileCount(for: msg)
@@ -1231,6 +1246,14 @@ struct Main: View {
                 }
             }
 
+            if !d.liveImages.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(d.liveImages) { record in
+                        GeneratedImageCard(record: record)
+                    }
+                }
+            }
+
             if !d.draft.isEmpty {
                 MarkdownView(
                     text: d.draft,
@@ -1247,7 +1270,10 @@ struct Main: View {
 
     private func inlineToolPill(_ tool: ToolActivity) -> some View {
         Button {
-            if AgentBrowserController.toolNames.contains(tool.name) {
+            if VisualTools.toolNames.contains(tool.name) {
+                // Picture is already rendered inline in chat; no need to force the right pane open
+                return
+            } else if AgentBrowserController.toolNames.contains(tool.name) {
                 d.inspectorTab = .browser
             } else if tool.unifiedDiff != nil || tool.name == "run_command" || tool.name == "web_search" || tool.name == "fetch_url" {
                 d.selectedArtifactID = "tool-\(tool.id)"
@@ -1258,7 +1284,15 @@ struct Main: View {
             d.settings.showRightPane = true
         } label: {
             HStack(spacing: 7) {
-                if AgentBrowserController.toolNames.contains(tool.name) {
+                if VisualTools.toolNames.contains(tool.name) {
+                    if tool.status == .running {
+                        CalmSpinner(size: 11)
+                    } else {
+                        Image(systemName: tool.status == .completed ? "paintbrush.pointed.fill" : "exclamationmark.circle")
+                            .foregroundStyle(tool.status == .completed ? Color.blue : Color.orange)
+                            .font(.caption)
+                    }
+                } else if AgentBrowserController.toolNames.contains(tool.name) {
                     if tool.status == .running {
                         CalmSpinner(size: 11)
                     } else if tool.status == .pendingApproval {

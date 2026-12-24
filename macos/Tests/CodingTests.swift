@@ -952,6 +952,169 @@ import AppKit
         let directChanges = await WorkspaceTools.gitChanges(in: directGitWS)
         check(directBranch == "main" && directChanges.count == 1 && directChanges[0].added == 1, "Direct /usr/bin/git runner reads gitBranch and gitChanges cleanly without login zsh overhead")
 
+        // 20. LambDa 4.1 Inline Picture Studio & Rich Chat Elements
+        // 20a. Drawing intent detection (handles typos like "draw parot", ignores code/diagram requests)
+        check(
+            VisualTools.detectDrawingRequest(in: "draw parot") != nil
+                && VisualTools.detectDrawingRequest(in: "Please draw a colorful parrot on a branch") != nil
+                && VisualTools.detectDrawingRequest(in: "paint me a sunset over mountains") != nil
+                && VisualTools.detectDrawingRequest(in: "write python turtle code to draw a parrot") == nil
+                && VisualTools.detectDrawingRequest(in: "make a mermaid flowchart of login") == nil
+                && VisualTools.detectDrawingRequest(in: "create a bar chart of sales") == nil,
+            "VisualTools.detectDrawingRequest detects natural picture requests (including typos) without hijacking code or diagram prompts"
+        )
+
+        // 20b. SVG sanitization removes XSS/external network vectors while keeping valid vector geometry
+        let dirtySVG = """
+        ```svg
+        <svg viewBox="0 0 400 300" onclick="alert(1)">
+          <script>fetch('https://evil.test')</script>
+          <foreignObject><div>bad</div></foreignObject>
+          <image href="https://evil.test/track.png" />
+          <a xlink:href="javascript:alert(2)"><circle cx="200" cy="150" r="80" fill="#2ecc71"/></a>
+        </svg>
+        ```
+        """
+        let cleanSVG = VisualTools.sanitizeSVG(dirtySVG)
+        check(
+            cleanSVG.contains("xmlns=\"http://www.w3.org/2000/svg\"")
+                && cleanSVG.contains("<circle")
+                && !cleanSVG.lowercased().contains("<script")
+                && !cleanSVG.lowercased().contains("<foreignobject")
+                && !cleanSVG.lowercased().contains("onclick")
+                && !cleanSVG.lowercased().contains("javascript:")
+                && !cleanSVG.contains("https://evil.test"),
+            "VisualTools.sanitizeSVG strips scripts, foreignObject, event handlers, javascript: URIs, and external URLs"
+        )
+
+        // 20c. Offline draw_picture renders a real PNG inline image record
+        let sampleParrotSVG = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300">
+          <defs>
+            <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#87CEEB"/><stop offset="100%" stop-color="#E0F7FA"/>
+            </linearGradient>
+          </defs>
+          <rect width="400" height="300" fill="url(#sky)"/>
+          <ellipse cx="200" cy="160" rx="55" ry="85" fill="#E53935"/>
+          <ellipse cx="220" cy="175" rx="32" ry="60" fill="#1E88E5"/>
+          <circle cx="195" cy="95" r="36" fill="#E53935"/>
+          <circle cx="182" cy="88" r="7" fill="#111"/>
+          <path d="M162,92 Q138,104 156,120 Q168,112 168,98 Z" fill="#FFB300"/>
+          <rect x="80" y="232" width="240" height="16" rx="8" fill="#6D4C41"/>
+        </svg>
+        """
+        let drawRes = await VisualTools.executeDrawPicture(title: "Test Parrot", svg: sampleParrotSVG, caption: "Offline vector parrot")
+        let renderedImg = drawRes.record.flatMap { GeneratedImageCache.shared.image(for: $0) }
+        check(
+            drawRes.ok && drawRes.record != nil && renderedImg != nil && (renderedImg?.size.width ?? 0) >= 240,
+            "VisualTools.executeDrawPicture renders offline SVG to a crisp cached PNG image (\(Int(renderedImg?.size.width ?? 0))x\(Int(renderedImg?.size.height ?? 0)))"
+        )
+        if let fname = drawRes.record?.imageFilename {
+            try? FileManager.default.removeItem(at: AttachmentDiskStore.attachmentsDir.appending(path: fname))
+        }
+
+        // 20d. InlineChartSpec parsing
+        let barJSON = #"{"type":"bar","title":"Language Speed","xLabel":"Language","yLabel":"Score","data":[{"label":"Rust","value":98},{"label":"Swift","value":92},{"label":"Python","value":35}]}"#
+        let pieJSON = #"{"type":"donut","title":"Memory Split","data":[{"label":"Model","value":70},{"label":"KV Cache","value":30}]}"#
+        let parsedBar = InlineChartSpec.parse(barJSON)
+        let parsedPie = InlineChartSpec.parse(pieJSON)
+        let parsedBad = InlineChartSpec.parse("{not valid json")
+        check(
+            parsedBar?.kind == "bar" && parsedBar?.points.count == 3 && parsedBar?.title == "Language Speed"
+                && parsedPie?.kind == "donut" && parsedPie?.points.count == 2
+                && parsedBad == nil,
+            "InlineChartSpec.parse decodes bar/donut JSON chart specs cleanly and rejects malformed JSON"
+        )
+
+        // 20e. Offline MermaidRenderer (chained + cyclic flowchart TD/LR + sequenceDiagram + XML escaping)
+        let flowSVG = MermaidRenderer.renderToSVG("""
+        flowchart TD
+            A[User Browser] -->|HTTPS| B{TLS Handshake} --> C(Encrypted Session)
+            B -->|Invalid <script>| D[Blocked]
+            C -->|Response| A
+        """, darkMode: true)
+        let flowDims: (width: Int, height: Int) = flowSVG.map { VisualTools.parseSVGDimensions($0) } ?? (width: 0, height: 0)
+        let seqSVG = MermaidRenderer.renderToSVG("""
+        sequenceDiagram
+            Client->>Server: ClientHello
+            Server-->>Client: Certificate & Key
+        """, darkMode: false)
+        check(
+            flowSVG != nil && flowSVG!.contains("User Browser") && flowSVG!.contains("TLS Handshake") && flowSVG!.contains("Encrypted Session") && !flowSVG!.contains("<script>") && !flowSVG!.contains("-->")
+                && flowDims.height > 150 && flowDims.height < 600
+                && seqSVG != nil && seqSVG!.contains("ClientHello") && seqSVG!.contains("Server"),
+            "MermaidRenderer renders chained & cyclic flowcharts (bounded height \(flowDims.width)x\(flowDims.height)) and sequence diagrams offline with safe XML escaping"
+        )
+
+        // 20f. Rich Markdown blocks (callouts, display/inline math, checklists, details) + price preservation
+        let richMD = """
+        > [!TIP]
+        > Use **local models** for complete privacy.
+
+        > [!WARNING]
+        > Double-check destructive commands.
+
+        $$
+        E = mc^2 + \\frac{1}{2}mv^2
+        $$
+
+        Inline math $\\alpha + \\beta = \\pi$ costs $50 to $100 in textbooks.
+
+        - [x] Draw pictures directly inside chat
+        - [ ] Try offline vector mode
+
+        <details>
+        <summary>How it works</summary>
+        All rendering runs locally inside LambDa.
+        </details>
+        """
+        let richBlocks = MarkdownParser.parse(richMD)
+        let hasTip = richBlocks.contains { if case .callout(.tip, let body, _) = $0 { return body.contains("local models") }; return false }
+        let hasWarn = richBlocks.contains { if case .callout(.warning, _, _) = $0 { return true }; return false }
+        let hasMath = richBlocks.contains { if case .math(let f, _) = $0 { return f.contains("mc^2") }; return false }
+        let hasChecklist = richBlocks.contains { if case .checklist(let items, _) = $0 { return items.count == 2 && items[0].checked && !items[1].checked }; return false }
+        let hasDetails = richBlocks.contains { if case .details(let sum, let body, _) = $0 { return sum == "How it works" && body.contains("locally") }; return false }
+        let prettyFormula = MathFormatter.pretty(#"\frac{\alpha + \beta}{2} = \sqrt{x^2}"#)
+        let renderedProse = MarkdownAttributedBuilder.buildProse(from: richBlocks).string
+        check(
+            hasTip && hasWarn && hasMath && hasChecklist && hasDetails
+                && prettyFormula.contains("α") && prettyFormula.contains("√") && prettyFormula.contains("²")
+                && renderedProse.contains("α + β = π") && renderedProse.contains("$50 to $100"),
+            "MarkdownParser & MathFormatter support callouts, display/inline math, checklists, <details>, and preserve $50-$100 currency"
+        )
+
+        // 20g. ChatPersistenceActor offloads large generatedImages to external attachment files
+        let genPersistDir = FileManager.default.temporaryDirectory.appending(path: "lambda-genpersist-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: genPersistDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: genPersistDir) }
+        let bigB64 = String(repeating: "A", count: 16_000)
+        let genRec = GeneratedImageRecord(title: "Big Pic", imageBase64: bigB64, width: 512, height: 512)
+        let genChat = Chat(messages: [Message(role: "assistant", content: "Here is your picture!", generatedImages: [genRec])])
+        try ChatPersistenceActor.persistSynchronously([genChat], directory: genPersistDir)
+        let rawChatsJSON = try Data(contentsOf: genPersistDir.appending(path: "chats.json"))
+        let reloadedGen = ChatPersistenceActor.loadWithBackupRecovery(from: genPersistDir).chats
+        let reloadedPic = reloadedGen?.first?.messages.first?.generatedImages?.first
+        check(
+            rawChatsJSON.count < 4000
+                && reloadedPic?.imageFilename != nil
+                && reloadedPic?.imageBase64 == nil
+                && reloadedPic?.resolvedImageBase64 == bigB64,
+            "ChatPersistenceActor offloads >8KB generatedImages to disk so chats.json stays fast and compact"
+        )
+        if let fname = reloadedPic?.imageFilename {
+            try? FileManager.default.removeItem(at: AttachmentDiskStore.attachmentsDir.appending(path: fname))
+        }
+
+        // 20h. ToolCallValidator accepts generate_image & draw_picture schemas cleanly
+        let genValid = ToolCallValidator.validate(name: "generate_image", arguments: ["prompt": "a bright macaw parrot"], parseError: nil, schemas: VisualTools.toolSchemas)
+        let genMissing = ToolCallValidator.validate(name: "generate_image", arguments: [:], parseError: nil, schemas: VisualTools.toolSchemas)
+        let drawValid = ToolCallValidator.validate(name: "draw_picture", arguments: ["svg": "<svg viewBox=\"0 0 100 100\"></svg>"], parseError: nil, schemas: VisualTools.toolSchemas)
+        check(
+            genValid.isValid && !genMissing.isValid && drawValid.isValid,
+            "ToolCallValidator validates generate_image and draw_picture arguments strictly"
+        )
+
         print("CodingQA Total", count, "failures", errors)
         if errors > 0 { exit(1) }
     }

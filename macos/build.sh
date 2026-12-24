@@ -12,7 +12,7 @@ SOURCES=(
   Sources/AppleOnDevice.swift Sources/AgentBrowser.swift
   Sources/Tools.swift Sources/RepoMap.swift Sources/VoiceInput.swift
   Sources/MCPClient.swift Sources/Updater.swift Sources/TerminalSession.swift
-  Sources/Engine.swift Sources/Markdown.swift Sources/Inspector.swift
+  Sources/Engine.swift Sources/Markdown.swift Sources/VisualStudio.swift Sources/Inspector.swift
   Sources/ModelManager.swift Sources/QuickAsk.swift Sources/CompareView.swift
   Sources/Web.swift
 )
@@ -43,8 +43,8 @@ cat >"$APP_PATH/Contents/Info.plist" <<'EOF'
 <key>CFBundleExecutable</key><string>LambDa</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>LambDa.icns</string>
-<key>CFBundleVersion</key><string>22</string>
-<key>CFBundleShortVersionString</key><string>4.0.1</string>
+<key>CFBundleVersion</key><string>23</string>
+<key>CFBundleShortVersionString</key><string>4.1</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
 <key>NSHighResolutionCapable</key><true/>
@@ -60,4 +60,4 @@ else
   codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_PATH"
 fi
 
-echo "Built Universal $APP_PATH (4.0.1 build 22, macOS 14.0+, arm64 + x86_64)"
+echo "Built Universal $APP_PATH (4.1 build 23, macOS 14.0+, arm64 + x86_64)"

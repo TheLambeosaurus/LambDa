@@ -100,9 +100,13 @@ enum StreamEngine {
         conf.connectionProxyDictionary = [:]
         let session = URLSession(configuration: conf)
         let watchdog = StreamStallWatchdog()
+        // Ollama buffers tool-call JSON payloads until the tool call completes, so give tool-enabled turns extra inter-token headroom.
+        let effectiveInterTokenTimeout = (tools != nil && !(tools?.isEmpty ?? true))
+            ? max(interTokenTimeoutSeconds, 120)
+            : interTokenTimeoutSeconds
         watchdog.start(
             initialTimeoutSeconds: initialTimeoutSeconds,
-            interTokenTimeoutSeconds: interTokenTimeoutSeconds,
+            interTokenTimeoutSeconds: effectiveInterTokenTimeout,
             onStall: { session.invalidateAndCancel() }
         )
         defer {
@@ -291,6 +295,7 @@ struct ChatRunState {
     var draft: String = ""
     var liveThinking: String = ""
     var liveTools: [ToolActivity] = []
+    var liveImages: [GeneratedImageRecord] = []
     var status: String = ""
     var pendingApproval: PendingToolApproval? = nil
     var approvalContinuation: CheckedContinuation<ApprovalDecision, Never>? = nil
@@ -366,6 +371,10 @@ struct ChatRunState {
     var liveTools: [ToolActivity] {
         get { activeRun?.liveTools ?? [] }
         set { if let id = current, activeRuns[id] != nil { activeRuns[id]?.liveTools = newValue } }
+    }
+    var liveImages: [GeneratedImageRecord] {
+        get { activeRun?.liveImages ?? [] }
+        set { if let id = current, activeRuns[id] != nil { activeRuns[id]?.liveImages = newValue } }
     }
     var status: String {
         get { activeRun?.status ?? "" }
@@ -2106,6 +2115,9 @@ struct ChatRunState {
         let canUseWebTools = webAllowed && !online && !useAppleOnDevice && modelCaps.contains("tools")
         let combinedToolSchemas: [[String: Any]] = {
             var schemas: [[String: Any]] = []
+            if !online && !useAppleOnDevice && modelCaps.contains("tools") {
+                schemas.append(contentsOf: VisualTools.toolSchemas)
+            }
             if !isEveryday && settings.codingMode == .agent {
                 if workspaceRoot != nil { schemas.append(contentsOf: WorkspaceTools.ollamaToolSchemas) }
                 schemas.append(contentsOf: activeMCPTools.map(\.ollamaSchema))
@@ -2214,6 +2226,7 @@ struct ChatRunState {
                 let cleanedDraft = (runSnapshot?.draft ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let cleanedThink = (runSnapshot?.liveThinking ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let finalTools = runSnapshot?.liveTools ?? []
+                let finalImages = runSnapshot?.liveImages ?? []
 
                 activeRuns[targetChatID] = nil
                 // Release Atlas lease only if no other active thread is still running local Ollama
@@ -2222,15 +2235,18 @@ struct ChatRunState {
                 }
 
                 if let targetIdx = chats.firstIndex(where: { $0.id == targetChatID }) {
-                    if !cleanedDraft.isEmpty || !finalTools.isEmpty {
+                    if !cleanedDraft.isEmpty || !finalTools.isEmpty || !finalImages.isEmpty {
                         let suffix = Task.isCancelled ? "\n\n[Stopped]" : ""
-                        let body = cleanedDraft.isEmpty ? "(Completed tool actions)" : cleanedDraft
+                        let body = cleanedDraft.isEmpty
+                            ? (!finalImages.isEmpty ? "" : "(Completed tool actions)")
+                            : cleanedDraft
                         let assistantMsg = Message(
                             role: "assistant",
                             content: body + suffix,
                             sources: pages.isEmpty ? nil : pages.map { $0.source },
                             thinking: cleanedThink.isEmpty ? nil : cleanedThink,
                             toolCalls: finalTools.isEmpty ? nil : finalTools,
+                            generatedImages: finalImages.isEmpty ? nil : finalImages,
                             modelName: useAppleOnDevice ? "Apple On-Device" : (cloudSel != nil ? "\(displayLabel) · \(cloudSel!.provider.shortName)" : displayLabel),
                             createdAt: Date(),
                             tokenCount: finalTokenCount,
@@ -2364,6 +2380,20 @@ struct ChatRunState {
                     }
                 }
 
+                // If the user explicitly asked to draw/paint/illustrate something (e.g. "draw parot"),
+                // nudge the model on Turn 1 to generate a real inline picture rather than Python turtle/matplotlib code!
+                if !skipModelLoop && VisualTools.detectDrawingRequest(in: finalPrompt) != nil,
+                   let lastUserIdx = transcript.lastIndex(where: { ($0["role"] as? String) == "user" }) {
+                    let existing = (transcript[lastUserIdx]["content"] as? String) ?? ""
+                    let directive: String
+                    if useTools && webAllowed {
+                        directive = "\n\n[LambDa Picture Studio: The user wants to see a real picture drawn directly inside this chat. Call `generate_image` (with a rich vivid visual prompt and concise friendly title) RIGHT NOW. Do NOT refuse, and do NOT write Python/turtle/matplotlib code.]"
+                    } else {
+                        directive = "\n\n[LambDa Picture Studio (100% Offline): Output a complete, colorful, self-contained ```svg fenced code block right in your reply (use viewBox=\"0 0 640 480\", <defs> gradients, background, and 15-30 clean layered vector shapes). LambDa automatically renders ```svg blocks into a crisp picture right inside chat! Do NOT refuse, do NOT call tools, and do NOT write Python/turtle/matplotlib code.]"
+                    }
+                    transcript[lastUserIdx]["content"] = existing + directive
+                }
+
                 let maxAgentTurns = skipModelLoop ? 0 : (useTools ? (canUseWebTools ? 20 : 12) : 1)
                 var turn = 0
                 var loopDetector = ToolLoopDetector()
@@ -2483,6 +2513,72 @@ struct ChatRunState {
                             )
                             activeRuns[targetChatID]?.liveTools.append(activity)
                             toolIndex = (activeRuns[targetChatID]?.liveTools.count ?? 1) - 1
+                        } else if rawCall.name == "generate_image" {
+                            let imgPrompt = (rawCall.arguments["prompt"] as? String) ?? finalPrompt
+                            let imgTitle = rawCall.arguments["title"] as? String
+                            let imgStyle = rawCall.arguments["style"] as? String
+                            let imgRatio = rawCall.arguments["aspect_ratio"] as? String
+                            let argsData = try? JSONSerialization.data(withJSONObject: rawCall.arguments, options: [.sortedKeys])
+                            let argsJSON = argsData.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                            activity = ToolActivity(
+                                id: rawCall.id,
+                                name: "generate_image",
+                                summary: "Drawing \"\(String((imgTitle ?? imgPrompt).prefix(38)))\"…",
+                                argumentsJSON: argsJSON,
+                                status: .running
+                            )
+                            activeRuns[targetChatID]?.liveTools.append(activity)
+                            toolIndex = (activeRuns[targetChatID]?.liveTools.count ?? 1) - 1
+                            setRunStatus("Drawing picture…")
+                            let startT = Date()
+                            let res = await VisualTools.executeGenerateImage(
+                                prompt: imgPrompt,
+                                title: imgTitle,
+                                style: imgStyle,
+                                aspectRatio: imgRatio,
+                                geminiAPIKey: providerKeys[.gemini],
+                                allowWeb: webAllowed
+                            )
+                            if let record = res.record {
+                                activeRuns[targetChatID]?.liveImages.append(record)
+                            }
+                            activity.output = res.output
+                            activity.summary = res.summary
+                            activity.status = res.ok ? .completed : .failed
+                            activity.durationSeconds = Date().timeIntervalSince(startT)
+                            if let count = activeRuns[targetChatID]?.liveTools.count, toolIndex < count {
+                                activeRuns[targetChatID]?.liveTools[toolIndex] = activity
+                            }
+                        } else if rawCall.name == "draw_picture" {
+                            let drawTitle = (rawCall.arguments["title"] as? String) ?? "Illustration"
+                            let drawSVG = (rawCall.arguments["svg"] as? String) ?? ""
+                            let drawCaption = (rawCall.arguments["caption"] as? String) ?? ""
+                            activity = ToolActivity(
+                                id: rawCall.id,
+                                name: "draw_picture",
+                                summary: "Drawing \"\(String(drawTitle.prefix(38)))\"…",
+                                argumentsJSON: "{\"title\":\"\(drawTitle.prefix(60))\"}",
+                                status: .running
+                            )
+                            activeRuns[targetChatID]?.liveTools.append(activity)
+                            toolIndex = (activeRuns[targetChatID]?.liveTools.count ?? 1) - 1
+                            setRunStatus("Rendering illustration…")
+                            let startT = Date()
+                            let res = await VisualTools.executeDrawPicture(
+                                title: drawTitle,
+                                svg: drawSVG,
+                                caption: drawCaption
+                            )
+                            if let record = res.record {
+                                activeRuns[targetChatID]?.liveImages.append(record)
+                            }
+                            activity.output = res.output
+                            activity.summary = res.summary
+                            activity.status = res.ok ? .completed : .failed
+                            activity.durationSeconds = Date().timeIntervalSince(startT)
+                            if let count = activeRuns[targetChatID]?.liveTools.count, toolIndex < count {
+                                activeRuns[targetChatID]?.liveTools[toolIndex] = activity
+                            }
                         } else if AgentBrowserController.toolNames.contains(rawCall.name) {
                             inspectorTab = .browser
                             settings.showRightPane = true
@@ -2809,7 +2905,8 @@ struct ChatRunState {
                 flushBufferedStream(force: true)
                 let finalRunDraft = activeRuns[targetChatID]?.draft.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let finalRunTools = activeRuns[targetChatID]?.liveTools ?? []
-                if finalRunDraft.isEmpty && finalRunTools.isEmpty {
+                let finalRunImages = activeRuns[targetChatID]?.liveImages ?? []
+                if finalRunDraft.isEmpty && finalRunTools.isEmpty && finalRunImages.isEmpty {
                     setRunProblem("No answer returned. Try again or switch models.")
                 }
             } catch {
@@ -2871,6 +2968,25 @@ struct ChatRunState {
                 ? " You are running locally on this Mac — your user's conversation and files stay private on this device."
                 : " You are running 100% air-gapped offline locally on this Mac with no internet access."
             sysPrompt = persona.systemGuidance + " Today is \(today)." + (isUsingAppleOnDevice ? " You are running 100% privately inside Apple's on-device hardware sandbox on this Mac." : (isUsingCloudModel ? "" : localDesc))
+        }
+
+        if pages.isEmpty {
+            let drawRule: String
+            if useTools && allowWebTools {
+                drawRule = "- PICTURES & ILLUSTRATIONS: You have `generate_image(prompt, title, style, aspect_ratio)` for vibrant AI art/illustrations/paintings AND fenced ` ```svg ` blocks (or `draw_picture`) for crisp offline vector art. Whenever the user asks to draw, paint, sketch, or illustrate anything (e.g. 'draw a parrot'), ALWAYS call `generate_image` immediately (or output a colorful ` ```svg ` block) so the picture renders right inside chat — NEVER say you cannot draw and NEVER output Python (`turtle`/`matplotlib`) code unless they explicitly asked for code!"
+            } else {
+                drawRule = "- PICTURES & ILLUSTRATIONS (100% Offline): Whenever the user asks to draw, paint, sketch, or illustrate anything, ALWAYS output a complete, self-contained, colorful ` ```svg ` fenced code block with `viewBox=\"0 0 640 480\"`, `<defs>` gradients, background, and 15-30 layered shapes — LambDa renders it automatically as a crisp Retina picture right inside chat. Never say you cannot draw and never output Python (`turtle`/`matplotlib`) code unless explicitly asked for code!"
+            }
+            sysPrompt += """
+
+            \nRICH INLINE VISUALS & CHAT ELEMENTS (Rendered Automatically Inside Chat):
+            \(drawRule)
+            - DIAGRAMS: Use fenced ` ```mermaid ` blocks (`flowchart TD`/`LR`, `graph`, `stateDiagram`, `sequenceDiagram`) for architectures, workflows, and step-by-step explanations.
+            - CHARTS: Use fenced ` ```chart ` JSON blocks for visual data comparisons:
+              `{"type":"bar"|"horizontal_bar"|"line"|"area"|"pie"|"donut","title":"Chart Title","xLabel":"X","yLabel":"Y","data":[{"label":"A","value":42}]}`
+            - INTERACTIVE WIDGETS / VECTOR ART: Fenced ` ```svg ` blocks auto-render as inline pictures, and ` ```html ` blocks render inside a live sandboxed preview card.
+            - CALLOUTS, MATH & CHECKLISTS: Use GitHub alert callouts (`> [!TIP]`, `> [!NOTE]`, `> [!IMPORTANT]`, `> [!WARNING]`, `> [!CAUTION]`), LaTeX math (`$$ ... $$` for display formulas, `$...$` inline), Markdown tables, task checklists (`- [x]` / `- [ ]`), and `<details><summary>Title</summary>...</details>` when they make answers clearer.
+            """
         }
 
         if allowWebTools && useTools {

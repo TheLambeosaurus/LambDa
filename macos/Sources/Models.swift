@@ -136,6 +136,7 @@ struct Message: Codable, Identifiable, Sendable {
     var thinking: String?
     var attachments: [AttachmentRecord]?
     var toolCalls: [ToolActivity]?
+    var generatedImages: [GeneratedImageRecord]?
     var modelName: String?
     var createdAt: Date?
     var tokenCount: Int?
@@ -151,6 +152,7 @@ struct Message: Codable, Identifiable, Sendable {
         thinking: String? = nil,
         attachments: [AttachmentRecord]? = nil,
         toolCalls: [ToolActivity]? = nil,
+        generatedImages: [GeneratedImageRecord]? = nil,
         modelName: String? = nil,
         createdAt: Date? = Date(),
         tokenCount: Int? = nil,
@@ -165,6 +167,7 @@ struct Message: Codable, Identifiable, Sendable {
         self.thinking = thinking
         self.attachments = attachments
         self.toolCalls = toolCalls
+        self.generatedImages = generatedImages
         self.modelName = modelName
         self.createdAt = createdAt
         self.tokenCount = tokenCount

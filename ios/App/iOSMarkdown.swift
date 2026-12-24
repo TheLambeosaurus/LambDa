@@ -1,18 +1,58 @@
 import SwiftUI
 import UIKit
 
+enum IOSCalloutKind: String {
+    case note = "NOTE", tip = "TIP", important = "IMPORTANT", warning = "WARNING", caution = "CAUTION"
+    var title: String {
+        switch self {
+        case .note: return "Note"
+        case .tip: return "Tip"
+        case .important: return "Important"
+        case .warning: return "Warning"
+        case .caution: return "Caution"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .note: return "info.circle.fill"
+        case .tip: return "lightbulb.fill"
+        case .important: return "exclamationmark.bubble.fill"
+        case .warning: return "exclamationmark.triangle.fill"
+        case .caution: return "octagon.fill"
+        }
+    }
+    var color: Color {
+        switch self {
+        case .note: return .blue
+        case .tip: return .green
+        case .important: return .purple
+        case .warning: return .orange
+        case .caution: return .red
+        }
+    }
+}
+
+struct IOSChecklistItem: Hashable {
+    var checked: Bool
+    var text: String
+}
+
 enum IOSMarkdownBlock: Identifiable {
     case heading(Int, String, Int)
     case paragraph(String, Int)
     case code(String, String, Int)
     case list(Bool, [String], Int)
+    case checklist([IOSChecklistItem], Int)
     case quote(String, Int)
+    case callout(IOSCalloutKind, String, Int)
+    case math(String, Int)
     case divider(Int)
 
     var id: Int {
         switch self {
         case .heading(_, _, let i), .paragraph(_, let i), .code(_, _, let i),
-             .list(_, _, let i), .quote(_, let i), .divider(let i): return i
+             .list(_, _, let i), .checklist(_, let i), .quote(_, let i),
+             .callout(_, _, let i), .math(_, let i), .divider(let i): return i
         }
     }
 }
@@ -37,6 +77,43 @@ struct IOSMarkdownView: View {
                     HStack(alignment: .top, spacing: 10) {
                         RoundedRectangle(cornerRadius: 2).fill(Color.teal.opacity(0.7)).frame(width: 3)
                         inline(content).font(.system(size: fontSize - 0.5)).foregroundStyle(.secondary)
+                    }
+                case .callout(let kind, let content, _):
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 6) {
+                            Image(systemName: kind.icon).font(.caption).foregroundStyle(kind.color)
+                            Text(kind.title).font(.system(size: fontSize - 1, weight: .semibold)).foregroundStyle(kind.color)
+                        }
+                        if !content.isEmpty {
+                            inline(content).font(.system(size: fontSize - 0.5)).lineSpacing(3)
+                        }
+                    }
+                    .padding(11)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(kind.color.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(kind.color.opacity(0.28), lineWidth: 1))
+                case .math(let formula, _):
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        Text(formula)
+                            .font(.system(size: fontSize + 1, design: .serif))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 9)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+                case .checklist(let items, _):
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Image(systemName: item.checked ? "checkmark.square.fill" : "square")
+                                    .font(.system(size: fontSize - 1))
+                                    .foregroundStyle(item.checked ? .teal : .secondary)
+                                inline(item.text)
+                                    .font(.system(size: fontSize))
+                                    .foregroundStyle(item.checked ? .secondary : .primary)
+                                    .strikethrough(item.checked)
+                            }
+                        }
                     }
                 case .list(let ordered, let items, _):
                     VStack(alignment: .leading, spacing: 6) {
@@ -90,6 +167,22 @@ struct IOSMarkdownView: View {
                 out.append(.code(lang, buf.joined(separator: "\n"), next()))
                 continue
             }
+            if t.hasPrefix("$$") {
+                if t.count > 4 && t.hasSuffix("$$") {
+                    let inner = String(t.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespaces)
+                    out.append(.math(inner, next()))
+                    i += 1
+                    continue
+                }
+                i += 1
+                var buf: [String] = []
+                while i < lines.count {
+                    if lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("$$") { i += 1; break }
+                    buf.append(lines[i]); i += 1
+                }
+                out.append(.math(buf.joined(separator: "\n"), next()))
+                continue
+            }
             if t == "---" || t == "***" || t == "___" { out.append(.divider(next())); i += 1; continue }
             if let heading = parseHeading(t) { out.append(.heading(heading.level, heading.text, next())); i += 1; continue }
             if t.hasPrefix(">") {
@@ -103,7 +196,29 @@ struct IOSMarkdownView: View {
                         i += 1
                     } else { break }
                 }
+                if let first = qLines.first, first.hasPrefix("[!"), let close = first.firstIndex(of: "]") {
+                    let tag = String(first[first.index(first.startIndex, offsetBy: 2)..<close]).uppercased()
+                    if let kind = IOSCalloutKind(rawValue: tag) {
+                        let tail = String(first[first.index(after: close)...]).trimmingCharacters(in: .whitespaces)
+                        let rest = (tail.isEmpty ? [] : [tail]) + Array(qLines.dropFirst())
+                        out.append(.callout(kind, rest.joined(separator: "\n"), next()))
+                        continue
+                    }
+                }
                 out.append(.quote(qLines.joined(separator: "\n"), next()))
+                continue
+            }
+
+            if parseChecklistItem(t) != nil {
+                var items: [IOSChecklistItem] = []
+                while i < lines.count {
+                    let s = lines[i].trimmingCharacters(in: .whitespaces)
+                    if let item = parseChecklistItem(s) {
+                        items.append(item)
+                        i += 1
+                    } else { break }
+                }
+                out.append(.checklist(items, next()))
                 continue
             }
 
@@ -137,7 +252,7 @@ struct IOSMarkdownView: View {
             var para: [String] = []
             while i < lines.count {
                 let s = lines[i].trimmingCharacters(in: .whitespaces)
-                if s.isEmpty || s.hasPrefix("```") || s.hasPrefix("~~~") || s == "---" || s == "***" || s == "___" || parseHeading(s) != nil || s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("• ") || s.hasPrefix(">") || parseOrderedItem(s) != nil {
+                if s.isEmpty || s.hasPrefix("```") || s.hasPrefix("~~~") || s.hasPrefix("$$") || s == "---" || s == "***" || s == "___" || parseHeading(s) != nil || parseChecklistItem(s) != nil || s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("• ") || s.hasPrefix(">") || parseOrderedItem(s) != nil {
                     break
                 }
                 para.append(lines[i]); i += 1
@@ -157,6 +272,20 @@ struct IOSMarkdownView: View {
         let idx = line.index(line.startIndex, offsetBy: level)
         guard idx < line.endIndex && line[idx] == " " else { return nil }
         return (level, String(line[line.index(after: idx)...]).trimmingCharacters(in: .whitespaces))
+    }
+
+    private func parseChecklistItem(_ line: String) -> IOSChecklistItem? {
+        for p in ["- [x] ", "- [X] ", "* [x] ", "* [X] "] {
+            if line.hasPrefix(p) {
+                return IOSChecklistItem(checked: true, text: String(line.dropFirst(p.count)).trimmingCharacters(in: .whitespaces))
+            }
+        }
+        for p in ["- [ ] ", "* [ ] "] {
+            if line.hasPrefix(p) {
+                return IOSChecklistItem(checked: false, text: String(line.dropFirst(p.count)).trimmingCharacters(in: .whitespaces))
+            }
+        }
+        return nil
     }
 
     private func parseOrderedItem(_ line: String) -> String? {
