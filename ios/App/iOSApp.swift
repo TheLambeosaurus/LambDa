@@ -187,7 +187,7 @@ struct IOSChatRootView: View {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack(spacing: 8) {
                                 ProgressView()
-                                Text(store.liveThinking.isEmpty ? "LambDa is thinking…" : "Reasoning…")
+                                Text(store.liveStatus.isEmpty ? (store.liveThinking.isEmpty ? "LambDa is thinking…" : "Reasoning…") : store.liveStatus)
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
                             }
@@ -346,6 +346,25 @@ struct IOSChatRootView: View {
                     .foregroundStyle(.purple)
                 }
 
+                if let sources = msg.sources, !sources.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(Array(sources.enumerated()), id: \.element.id) { idx, src in
+                                Link(destination: src.url) {
+                                    HStack(spacing: 4) {
+                                        Text("[\(idx + 1)]").fontWeight(.bold).foregroundStyle(.teal)
+                                        Text(src.url.host ?? src.title).lineLimit(1)
+                                    }
+                                    .font(.caption2)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color(.tertiarySystemBackground), in: Capsule())
+                                }
+                            }
+                        }
+                    }
+                }
+
                 IOSMarkdownView(text: msg.content, fontSize: bodyFontSize)
 
                 // Friendly big-tap action row: Listen, Copy, Share, Regenerate
@@ -408,9 +427,9 @@ struct IOSChatRootView: View {
                         .foregroundStyle(tint)
                     Text(
                         tier == .privateOnDevice
-                            ? "Private · On-Device — stays inside your iPhone"
+                            ? (store.settings.allowWebSearch ? "Private · On-Device + Web Search" : "Private · On-Device — stays inside your iPhone")
                             : (tier == .privateHomeWiFi
-                                ? "Private · Home Wi-Fi — stays on your Home Mac"
+                                ? (store.settings.allowWebSearch ? "Private · Home Wi-Fi + Web Search" : "Private · Home Wi-Fi — stays on your Home Mac")
                                 : (tier == .cloudMayLog
                                     ? "Free cloud (\(model.provider.shortName)) may log chats — avoid private info"
                                     : "Free cloud (\(model.provider.shortName)) · no training, sent to server"))
@@ -419,6 +438,20 @@ struct IOSChatRootView: View {
                     .foregroundStyle(tier == .cloudMayLog ? Color.orange : (tier.isPrivate ? Color.green : Color.secondary))
                     .lineLimit(2)
                     Spacer(minLength: 4)
+                    Button {
+                        store.settings.allowWebSearch.toggle()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: store.settings.allowWebSearch ? "globe" : "wifi.slash")
+                            Text(store.settings.allowWebSearch ? "Web" : "Offline")
+                        }
+                        .font(.caption2.bold())
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(store.settings.allowWebSearch ? .teal : .secondary)
+                    .controlSize(.mini)
+                    .disabled(store.running)
+
                     if !tier.isPrivate && store.hasPrivateModel && !store.running {
                         Button("Use Private") {
                             store.switchToBestPrivateModel()

@@ -301,6 +301,37 @@ enum WorkspaceTools {
         ]
     ]
 
+    static let webToolSchemas: [[String: Any]] = [
+        [
+            "type": "function",
+            "function": [
+                "name": "web_search",
+                "description": "Search the public internet (Stack Overflow, Wikipedia, MDN, GitHub, Hacker News, and News) to look up documentation, error fixes, API references, or current facts. Privacy rule: keep queries short and generic — NEVER put private code, secrets, API keys, or personal details in a search query.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "query": ["type": "string", "description": "Short, clean public search query (e.g. 'SwiftUI ViewThatFits animation' or 'Python asyncio TaskGroup example')"]
+                    ],
+                    "required": ["query"]
+                ]
+            ]
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "fetch_url",
+                "description": "Fetch and read the text content of a specific public https:// documentation page, article, or raw file URL.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "url": ["type": "string", "description": "Public https:// URL to read"]
+                    ],
+                    "required": ["url"]
+                ]
+            ]
+        ]
+    ]
+
     static func resolveSafePath(_ rawPath: String, root: URL) throws -> URL {
         let canonicalRoot = root.standardizedFileURL.resolvingSymlinksInPath()
         let cleaned = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)

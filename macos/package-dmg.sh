@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION="3.2"
+VERSION="3.3"
 DIST_DIR="$(cd .. && pwd)/Dist"
 STAGE_DIR="$(mktemp -d)"
 DMG_RW="$STAGE_DIR/LambDa-rw.dmg"
@@ -34,8 +34,8 @@ if [ -f "Assets/DMGBackground.png" ]; then
 fi
 
 cat >"$CONTENT_DIR/How to Install.txt" <<'EOF'
-LambDa 3.2 — Private On-Device & Free Online AI for macOS (and iPhone!)
-=======================================================================
+LambDa 3.3 — Private On-Device AI + Live Web Research for macOS & iPhone!
+=========================================================================
 
 REQUIREMENTS
 - macOS 14.0 (Sonoma) or newer (Apple Silicon or Intel Mac)
@@ -59,10 +59,13 @@ Option A — Built-In Apple On-Device (100% Private · Zero Downloads):
   pick "Apple On-Device" for a hardware-sandboxed private AI with zero
   downloads, zero API keys, and zero cloud logging.
 
-Option B — 100% Private Offline Ollama Models (macOS 14+):
+Option B — 100% Private Local Ollama Models + Optional Live Web Research:
   Click "1-Click Install Ollama" right inside LambDa (or install from
   https://ollama.com/download), then press Cmd+M -> "Offline (Local)" to
   download local coding & everyday models (Gemma 4, Qwen 3.5, DeepSeek R1).
+  With "Web On" enabled in the composer, local models can search public docs,
+  Stack Overflow, Wikipedia, GitHub & news while keeping your chat & files
+  private on your Mac — click "Web On" to switch to strict Air-Gapped mode anytime.
 
 Option C — Free Online Cloud AI (30 seconds, no credit card):
   Press Cmd+M -> "Free Online" for Gemini, OpenRouter Free, Groq, GitHub

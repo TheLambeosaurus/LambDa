@@ -33,10 +33,11 @@ struct IOSSetupView: View {
                     }
 
                     Toggle("Auto-Read Replies Aloud", isOn: $store.settings.autoReadAloud)
+                    Toggle("Allow Local AI to Search the Web", isOn: $store.settings.allowWebSearch)
                 } header: {
                     Text("Comfort & Display")
                 } footer: {
-                    Text("Everyday Mode keeps LambDa warm, simple, and clutter-free. Larger text makes reading effortless.")
+                    Text("Everyday Mode keeps LambDa warm, simple, and clutter-free. Web Search lets private on-device AI look up public articles, recipes, and docs while keeping your chats on your device.")
                 }
 
                 Section {

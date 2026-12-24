@@ -2,14 +2,14 @@
 
 *Named in loving memory of Lamb.*
 
-**LambDa** is a fast, native SwiftUI AI companion for **macOS** and **iPhone** supporting **100% private on-device AI** (**Apple On-Device `FoundationModels` / Apple Intelligence** + local **Ollama** models) alongside **six official free online model providers** (Google Gemini, OpenRouter Free, Groq, GitHub Models, Cerebras, Mistral Free) with clear **Privacy Badges & Guardrails** (Green `Private · On-Device` vs Blue `Free Cloud · No Training` vs Amber `Free Cloud · May Log`).
+**LambDa** is a fast, native SwiftUI AI companion for **macOS** and **iPhone** supporting **private on-device AI** (**Apple On-Device `FoundationModels` / Apple Intelligence** + local **Ollama** models with optional **agentic live web research** via `web_search` & `fetch_url`) alongside **six official free online model providers** (Google Gemini, OpenRouter Free, Groq, GitHub Models, Cerebras, Mistral Free) with clear **Privacy Badges & Guardrails** (Green `Private · On-Device` vs Blue `Free Cloud · No Training` vs Amber `Free Cloud · May Log`).
 
-Designed to serve both **everyday family use** (calm Everyday Mode, large readable text, photo analysis, on-device voice dictation, one-tap Read Aloud, built-in zero-setup Apple On-Device privacy) and **full-power software engineering** (Codex-style responsive 3-pane workstation shrinking down to `360×400`, Repo Map symbol index, editable right-pane Mini-IDE, live code runner + Fix Error, multi-file Undo Turn, Stateful Terminal with ANSI colors, Compare Arena, Menu Bar `⌥Space` Quick-Ask, and local `stdio` MCP servers).
+Designed to serve both **everyday family use** (calm Everyday Mode, large readable text, photo analysis, on-device voice dictation, one-tap Read Aloud, built-in zero-setup Apple On-Device privacy, optional Web Search) and **full-power software engineering** (Codex-style responsive 3-pane workstation shrinking down to `360×400`, local models that can search Stack Overflow/MDN/GitHub/Wikipedia/News AND edit your workspace in the same turn, Repo Map symbol index, editable right-pane Mini-IDE, live code runner + Fix Error, multi-file Undo Turn, Stateful Terminal with ANSI colors, Compare Arena, Menu Bar `⌥Space` Quick-Ask, and local `stdio` MCP servers).
 
 ## Repository Layout
 
 - [`macos/`](macos/) — Native Universal macOS 14.0+ app (`arm64` + `x86_64`), build/DMG packaging scripts, and automated QA suites.
-- [`ios/`](ios/) — Native iOS 17.0+ iPhone & iPad companion app (`LambDa.xcodeproj`) with built-in Apple On-Device private AI (iOS 26+), Everyday & Code modes, Privacy Badges, Camera & Photo Picker, Voice Dictation, Read Aloud, Free Online AI, and Home Mac Ollama Wi-Fi bridge.
+- [`ios/`](ios/) — Native iOS 17.0+ iPhone & iPad companion app (`LambDa.xcodeproj`) with built-in Apple On-Device private AI (iOS 26+), native Web Research toggle, Everyday & Code modes, Privacy Badges, Camera & Photo Picker, Voice Dictation, Read Aloud, Free Online AI, and Home Mac Ollama Wi-Fi bridge.
 
 ## Install on macOS
 
@@ -25,7 +25,7 @@ Designed to serve both **everyday family use** (calm Everyday Mode, large readab
 cd macos
 ./package-dmg.sh
 ```
-Outputs `Dist/LambDa-3.2.dmg`, `Dist/LambDa-3.2.zip`, and installs `~/Applications/LambDa.app`.
+Outputs `Dist/LambDa-3.3.dmg`, `Dist/LambDa-3.3.zip`, and installs `~/Applications/LambDa.app`.
 
 ### iPhone / iPad
 Open `ios/LambDa.xcodeproj` in Xcode (see [`ios/Install on iPhone.md`](ios/Install%20on%20iPhone.md)).

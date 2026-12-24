@@ -65,6 +65,7 @@ struct IOSThinkSplitter: Sendable {
     @Published var attachedImage: UIImage? = nil
     @Published var draft = ""
     @Published var liveThinking = ""
+    @Published var liveStatus = ""
     @Published var running = false
     @Published var errorMessage = ""
     @Published var testingProvider: IOSProviderID? = nil
@@ -377,6 +378,7 @@ struct IOSThinkSplitter: Sendable {
         attachedImage = nil
         draft = ""
         liveThinking = ""
+        liveStatus = ""
         errorMessage = ""
         running = true
         saveChats()
@@ -385,8 +387,11 @@ struct IOSThinkSplitter: Sendable {
         let mode = settings.appMode
         let apiKey = keys[model.provider] ?? ""
         let ollamaURL = settings.homeMacOllamaURL
+        let webEnabled = settings.allowWebSearch
 
         activeTask = Task {
+            var usedSources: [IOSWebSource] = []
+
             defer {
                 let finalContent = draft.trimmingCharacters(in: .whitespacesAndNewlines)
                 let finalThink = liveThinking.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -395,7 +400,8 @@ struct IOSThinkSplitter: Sendable {
                         role: "assistant",
                         content: finalContent + (Task.isCancelled ? "\n\n[Stopped]" : ""),
                         thinking: finalThink.isEmpty ? nil : finalThink,
-                        modelLabel: model.provider == .appleOnDevice ? "Apple On-Device · Private" : "\(model.displayName) · \(model.provider.shortName)"
+                        modelLabel: model.provider == .appleOnDevice ? "Apple On-Device · Private" : "\(model.displayName) · \(model.provider.shortName)",
+                        sources: usedSources.isEmpty ? nil : usedSources
                     )
                     chats[0].messages.append(reply)
                     chats[0].updatedAt = Date()
@@ -407,22 +413,40 @@ struct IOSThinkSplitter: Sendable {
                 }
                 draft = ""
                 liveThinking = ""
+                liveStatus = ""
                 running = false
                 activeTask = nil
             }
 
             do {
+                var effectiveHistory = history
+                if webEnabled && imageBase64 == nil && IOSWebResearch.shouldAutoSearch(prompt: finalText) {
+                    liveStatus = finalText.contains("https://") ? "Reading link…" : "Searching public web…"
+                    let cap = model.provider == .appleOnDevice ? 2000 : 5200
+                    let excerpts = await IOSWebResearch.research(prompt: finalText, maxTotalChars: cap)
+                    try Task.checkCancellation()
+                    if !excerpts.isEmpty {
+                        usedSources = excerpts.map(\.source)
+                        let contextBlock = IOSWebResearch.formatContextBlock(excerpts: excerpts)
+                        if var last = effectiveHistory.last {
+                            last.content += "\n\n" + contextBlock
+                            effectiveHistory[effectiveHistory.count - 1] = last
+                        }
+                    }
+                }
+                liveStatus = model.provider == .appleOnDevice ? "Thinking privately on iPhone…" : "LambDa is thinking…"
+
                 if model.provider == .appleOnDevice {
                     try await IOSAppleOnDeviceEngine.streamReply(
                         systemPrompt: systemPrompt(for: mode),
-                        history: history,
+                        history: effectiveHistory,
                         temperature: mode == .everyday ? 0.45 : 0.2,
                         onDelta: { delta in self.draft += delta }
                     )
                 } else if model.provider == .ollama {
-                    try await streamOllama(baseURL: ollamaURL, model: model, history: history, mode: mode)
+                    try await streamOllama(baseURL: ollamaURL, model: model, history: effectiveHistory, mode: mode)
                 } else {
-                    try await streamOpenAICompat(model: model, apiKey: apiKey, history: history, mode: mode)
+                    try await streamOpenAICompat(model: model, apiKey: apiKey, history: effectiveHistory, mode: mode)
                 }
             } catch {
                 if !Task.isCancelled {

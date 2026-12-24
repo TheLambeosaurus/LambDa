@@ -306,6 +306,29 @@ import AppKit
             check(!liveFM.content.isEmpty, "Live Apple On-Device FoundationModels reply succeeded")
         }
 
+        // 13. LambDa 3.3 checks: Agentic Live Web Research (web_search + fetch_url) for Local Models!
+        check(AppSettings().allowWebSearch == true && WorkspaceTools.webToolSchemas.count == 2, "allowWebSearch defaults true & web_search/fetch_url tool schemas defined")
+        let extractedURLs = WebResearch.extractHTTPSURLs(from: "Check https://example.com and http://insecure.test and https://swift.org/docs.")
+        check(extractedURLs == ["https://example.com", "https://swift.org/docs"], "WebResearch extracts clean public HTTPS URLs only")
+
+        let liveWebSearch = try await WebResearch.query("SwiftUI ViewThatFits", limit: 4500)
+        print("Live WebResearch hits:", liveWebSearch.count, liveWebSearch.map(\.title))
+        check(liveWebSearch.count >= 2 && liveWebSearch.contains(where: { $0.url.absoluteString.contains("stackoverflow.com") }), "WebResearch returns real Stack Overflow & web results")
+
+        // Live end-to-end test: local gemma4:12b calls fetch_url autonomously while running locally!
+        d.start()
+        d.setWorkspace(nil)
+        d.settings.allowWebSearch = true
+        d.selectedModel = "gemma4:12b"
+        d.prompt = "Use your fetch_url tool to read https://example.com and tell me its exact page title."
+        d.send()
+        await d.job?.value
+        let webReply = d.chats[0].messages.last
+        let usedWebTool = webReply?.toolCalls?.contains(where: { $0.name == "fetch_url" || $0.name == "web_search" }) ?? false
+        let hasWebSource = webReply?.sources?.contains(where: { $0.url.host() == "example.com" }) ?? false
+        print("Local model + web reply:", (webReply?.content ?? "").prefix(160))
+        check(usedWebTool && hasWebSource && (webReply?.content.localizedCaseInsensitiveContains("Example Domain") ?? false), "Live local Ollama model (gemma4:12b) uses fetch_url & cites source")
+
         print("CodingQA Total", count, "failures", errors)
         if errors > 0 { exit(1) }
     }

@@ -232,6 +232,7 @@ struct IOSMessage: Identifiable, Codable, Sendable {
     var thinking: String? = nil
     var imageBase64: String? = nil
     var modelLabel: String? = nil
+    var sources: [IOSWebSource]? = nil
     var createdAt: Date = Date()
 }
 
@@ -278,6 +279,23 @@ struct IOSSettings: Codable, Equatable, Sendable {
     var textScale: IOSTextScale = .standard
     var homeMacOllamaURL: String = ""
     var autoReadAloud: Bool = false
+    var allowWebSearch: Bool = true
+
+    enum CodingKeys: String, CodingKey {
+        case selectedModelID, appMode, textScale, homeMacOllamaURL, autoReadAloud, allowWebSearch
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        selectedModelID = try c.decodeIfPresent(String.self, forKey: .selectedModelID) ?? "gemini:gemini-2.5-flash"
+        appMode = try c.decodeIfPresent(IOSAppMode.self, forKey: .appMode) ?? .everyday
+        textScale = try c.decodeIfPresent(IOSTextScale.self, forKey: .textScale) ?? .standard
+        homeMacOllamaURL = try c.decodeIfPresent(String.self, forKey: .homeMacOllamaURL) ?? ""
+        autoReadAloud = try c.decodeIfPresent(Bool.self, forKey: .autoReadAloud) ?? false
+        allowWebSearch = try c.decodeIfPresent(Bool.self, forKey: .allowWebSearch) ?? true
+    }
 }
 
 enum IOSStorage {

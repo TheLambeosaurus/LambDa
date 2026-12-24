@@ -214,12 +214,12 @@ struct Main: View {
                             .foregroundStyle(tierColor)
                             .lineLimit(1)
                     } else if d.isUsingAppleOnDevice {
-                        Text("Private · Apple Sandbox")
+                        Text(d.settings.allowWebSearch ? "Private · Sandbox + Web" : "Private · Apple Sandbox")
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(.green)
                             .lineLimit(1)
                     } else if d.ollamaOnline {
-                        Text("Private · On-Device")
+                        Text(d.settings.allowWebSearch ? "Private · Local + Web" : "Private · Air-Gapped")
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(.green)
                             .lineLimit(1)
@@ -812,6 +812,8 @@ struct Main: View {
                 }
             }
 
+            Toggle("Allow local models to search the web", isOn: $d.settings.allowWebSearch)
+                .font(.system(size: 12.5))
             Toggle("Auto-approve workspace file edits", isOn: $d.settings.autoApproveEdits)
                 .font(.system(size: 12.5))
             Toggle("Press Return to send (Shift+Return newline)", isOn: $d.settings.sendOnReturn)
@@ -1310,17 +1312,27 @@ struct Main: View {
             d.settings.showRightPane = true
         } label: {
             HStack(spacing: 7) {
-                switch tool.status {
-                case .running:
-                    ProgressView().controlSize(.mini)
-                case .completed:
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).font(.caption)
-                case .pendingApproval:
-                    Image(systemName: "hand.raised.fill").foregroundStyle(.orange).font(.caption)
-                case .failed, .rejected:
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.red).font(.caption)
-                case .reverted:
-                    Image(systemName: "arrow.uturn.backward.circle.fill").foregroundStyle(.secondary).font(.caption)
+                if tool.name == "web_search" || tool.name == "fetch_url" {
+                    if tool.status == .running {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: tool.status == .completed ? "globe" : "exclamationmark.circle")
+                            .foregroundStyle(tool.status == .completed ? .teal : .orange)
+                            .font(.caption)
+                    }
+                } else {
+                    switch tool.status {
+                    case .running:
+                        ProgressView().controlSize(.mini)
+                    case .completed:
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).font(.caption)
+                    case .pendingApproval:
+                        Image(systemName: "hand.raised.fill").foregroundStyle(.orange).font(.caption)
+                    case .failed, .rejected:
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.red).font(.caption)
+                    case .reverted:
+                        Image(systemName: "arrow.uturn.backward.circle.fill").foregroundStyle(.secondary).font(.caption)
+                    }
                 }
                 Text(tool.summary)
                     .font(.system(size: 11.5, weight: .medium, design: .monospaced))
@@ -1643,15 +1655,20 @@ struct Main: View {
                             .disabled(d.running || d.web)
                             .help("Paste screenshot/image from clipboard")
 
-                            // Optional One-Shot Web Toggle
-                            Toggle(isOn: $d.web) {
-                                Label("Web", systemImage: "globe")
-                                    .font(.system(size: 11.5))
+                            // Persistent Web Research Toggle (lets local models search the web on demand!)
+                            Toggle(isOn: $d.settings.allowWebSearch) {
+                                Label(d.settings.allowWebSearch ? "Web On" : "Offline Only", systemImage: d.settings.allowWebSearch ? "globe" : "lock.shield")
+                                    .font(.system(size: 11.5, weight: .medium))
                             }
                             .toggleStyle(.button)
                             .controlSize(.small)
-                            .disabled(d.running || !d.attachments.isEmpty)
-                            .help("Optional: search or fetch up to 3 public HTTPS links for next message only")
+                            .tint(.teal)
+                            .disabled(d.running)
+                            .help(
+                                d.settings.allowWebSearch
+                                    ? "Web Research ON — local models can search public docs/Stack Overflow/Wikipedia or read pasted HTTPS links while keeping your files and chat private on this Mac. Click to go 100% air-gapped."
+                                    : "Strict Air-Gapped Offline — zero outbound web lookups. Click to let local models search the public internet to help solve problems."
+                            )
                         }
                     }
 
@@ -1692,10 +1709,10 @@ struct Main: View {
 
             Text(
                 isEverydayMode
-                    ? "Press Return to send · Shift+Return for a new line · Tap the mic to talk or attach a photo"
+                    ? "Press Return to send · Shift+Return for a new line · Web On lets local AI look up live answers"
                     : (d.settings.sendOnReturn
-                        ? "Return to send · Shift+Return newline · @file · /review /commit /compact /compare · ⌥Space"
-                        : "⌘Return to send · @file · /review /commit /compact /compare · ⌥Space")
+                        ? "Return to send · Shift+Return newline · @file · /web /review /commit /compact /compare · ⌥Space"
+                        : "⌘Return to send · @file · /web /review /commit /compact /compare · ⌥Space")
             )
             .font(.system(size: 10.5))
             .foregroundStyle(.tertiary)

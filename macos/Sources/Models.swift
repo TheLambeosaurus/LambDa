@@ -289,12 +289,13 @@ struct AppSettings: Codable, Equatable, Sendable {
     var autoApproveEdits: Bool = false
     var showRightPane: Bool = true
     var sendOnReturn: Bool = true
+    var allowWebSearch: Bool = true
     var updateGitHubRepo: String = "TheLambeosaurus/LambDa"
 
     enum CodingKeys: String, CodingKey {
         case ollamaBaseURL, selectedModel, experienceMode, codingMode, persona, contextLength, maxTokens
         case temperature, customInstructions, autoApproveReads, autoApproveEdits, showRightPane
-        case sendOnReturn, updateGitHubRepo
+        case sendOnReturn, allowWebSearch, updateGitHubRepo
     }
 
     init() {}
@@ -314,6 +315,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         autoApproveEdits = try c.decodeIfPresent(Bool.self, forKey: .autoApproveEdits) ?? false
         showRightPane = try c.decodeIfPresent(Bool.self, forKey: .showRightPane) ?? true
         sendOnReturn = try c.decodeIfPresent(Bool.self, forKey: .sendOnReturn) ?? true
+        allowWebSearch = try c.decodeIfPresent(Bool.self, forKey: .allowWebSearch) ?? true
         let savedRepo = try c.decodeIfPresent(String.self, forKey: .updateGitHubRepo) ?? ""
         updateGitHubRepo = (savedRepo.isEmpty || savedRepo == "t1miller/LambDa") ? "TheLambeosaurus/LambDa" : savedRepo
     }
