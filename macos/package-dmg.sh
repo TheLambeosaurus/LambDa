@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION="3.7.1"
+VERSION="3.7.2"
 DIST_DIR="$(cd .. && pwd)/Dist"
 STAGE_DIR="$(mktemp -d)"
 DMG_RW="$STAGE_DIR/LambDa-rw.dmg"
@@ -34,7 +34,7 @@ if [ -f "Assets/DMGBackground.png" ]; then
 fi
 
 cat >"$CONTENT_DIR/How to Install.txt" <<'EOF'
-LambDa 3.7.1 — Live Agent Browser, Quiet Canvas Private AI & Web Research!
+LambDa 3.7.2 — Live Agent Browser, Quiet Canvas Private AI & Web Research!
 ==========================================================================
 
 REQUIREMENTS

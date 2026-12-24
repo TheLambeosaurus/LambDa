@@ -448,6 +448,11 @@ import AppKit
         check(keptHidden.showRightPane == false && keptHidden.workbenchOnLeft == false, "v3.7 respects user's explicit workbench hide & right-dock preference")
 
         check(AgentBrowserController.toolSchemas.count == 8, "All 8 live Agent Browser tool schemas are registered")
+        check(
+            Desk.interactiveBrowserURL(in: "Change this item to a refund https://www.amazon.com/your-orders/order-details?orderID=114-1424611-4713835") != nil
+                && Desk.interactiveBrowserURL(in: "Use fetch_url to read https://example.com") == nil,
+            "interactiveBrowserURL auto-routes interactive account/order URLs to live Browser while keeping docs on fetch_url"
+        )
         check(AgentBrowserController.isSensitiveAction(label: "Return or replace items", tag: "button", inputType: "submit") && AgentBrowserController.isSensitiveAction(label: "Confirm refund", tag: "button", inputType: "submit"), "Sensitive browser actions (refund/return) trigger human approval gate")
         check(!AgentBrowserController.isSensitiveAction(label: "Continue", tag: "button", inputType: "submit") && !AgentBrowserController.isSensitiveAction(label: "View Order Details", tag: "a", inputType: ""), "Benign Continue/View buttons do not falsely trigger sensitive gate")
 

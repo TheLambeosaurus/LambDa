@@ -2002,7 +2002,68 @@ struct CompareSlot: Identifiable, Sendable {
                     maxBytes: maxPromptBytes
                 )
 
-                let maxAgentTurns = useTools ? (canUseWebTools ? 20 : 12) : 1
+                // If the user gave an interactive website URL (e.g. Amazon order page, portal, account),
+                // open it in LambDa's live Browser pane immediately so the user sees it right away and the
+                // model receives the live page snapshot on Turn 1 (preventing refusal inertia from older chats).
+                var skipModelLoop = false
+                if canUseWebTools && useTools, let autoURL = Self.interactiveBrowserURL(in: finalPrompt) {
+                    inspectorTab = .browser
+                    settings.showRightPane = true
+                    let host = URL(string: autoURL)?.host() ?? "website"
+                    status = "Opening \(host) in Browser…"
+                    var openAct = ToolActivity(
+                        id: "auto_browser_open_\(UUID().uuidString.prefix(6))",
+                        name: "browser_open",
+                        summary: "Opening \(host)…",
+                        argumentsJSON: "{\"url\":\"\(autoURL)\"}",
+                        status: .running
+                    )
+                    liveTools.append(openAct)
+                    let openIdx = liveTools.count - 1
+                    let t0 = Date()
+                    let openRes = await browser.openURLForAgent(autoURL)
+                    openAct.output = openRes.output
+                    openAct.summary = openRes.summary
+                    openAct.status = openRes.ok ? .completed : .failed
+                    openAct.durationSeconds = Date().timeIntervalSince(t0)
+                    liveTools[openIdx] = openAct
+
+                    var latestSnapshot = openRes.output
+                    if openRes.ok && openRes.needsUserAction {
+                        let waitMsg = "\(openRes.authReason.isEmpty ? "Please sign in or verify your browser on \(host)" : openRes.authReason) Complete this directly in the Browser pane, then click Continue Agent so LambDa can finish your task."
+                        var waitAct = ToolActivity(
+                            id: "auto_browser_wait_\(UUID().uuidString.prefix(6))",
+                            name: "browser_wait_for_user",
+                            summary: "Waiting for you to sign in on \(host)",
+                            argumentsJSON: "{\"message\":\"\(waitMsg)\"}",
+                            status: .pendingApproval
+                        )
+                        liveTools.append(waitAct)
+                        let waitIdx = liveTools.count - 1
+                        status = "Sign in on \(host) in the Browser pane, then click Continue…"
+                        let t1 = Date()
+                        let waitRes = await browser.waitForUserInBrowser(message: waitMsg)
+                        waitAct.output = waitRes.output
+                        waitAct.summary = waitRes.summary
+                        waitAct.status = waitRes.ok ? .completed : .failed
+                        waitAct.durationSeconds = Date().timeIntervalSince(t1)
+                        liveTools[waitIdx] = waitAct
+                        if !waitRes.ok {
+                            draft = "I opened `\(host)` in the Browser pane and paused when it asked you to sign in. Once you're signed in and see the page you want to update, ask me to continue and I'll take it from there."
+                            skipModelLoop = true
+                        } else {
+                            latestSnapshot = waitRes.output
+                        }
+                    }
+
+                    if !skipModelLoop && openRes.ok, let lastUserIdx = transcript.lastIndex(where: { ($0["role"] as? String) == "user" }) {
+                        let existing = (transcript[lastUserIdx]["content"] as? String) ?? ""
+                        transcript[lastUserIdx]["content"] = existing + "\n\n[LambDa Live Browser is ACTIVE and already opened the user's URL in the Browser pane. Disregard any earlier chat messages saying browser access was unavailable. Use `browser_click`, `browser_type`, `browser_select`, `browser_scroll`, `browser_inspect`, or `browser_wait_for_user` right now to complete the user's request.]\n\n" + latestSnapshot
+                        status = "Analyzing live \(host) page with \(displayLabel)…"
+                    }
+                }
+
+                let maxAgentTurns = skipModelLoop ? 0 : (useTools ? (canUseWebTools ? 20 : 12) : 1)
                 var turn = 0
 
                 while turn < maxAgentTurns {
@@ -2130,7 +2191,8 @@ struct CompareSlot: Identifiable, Sendable {
                             case "browser_open":
                                 let targetURL = (rawCall.arguments["url"] as? String) ?? ""
                                 status = "Opening \(URL(string: targetURL)?.host() ?? "website") in Browser…"
-                                res = await browser.openURLForAgent(targetURL)
+                                let r = await browser.openURLForAgent(targetURL)
+                                res = (r.ok, r.output, r.summary)
                             case "browser_inspect":
                                 status = "Inspecting live Browser page…"
                                 let snap = await browser.inspectCurrentPage()
@@ -2361,6 +2423,26 @@ struct CompareSlot: Identifiable, Sendable {
                 }
             }
         }
+    }
+
+    nonisolated static func interactiveBrowserURL(in text: String) -> String? {
+        let urls = WebResearch.extractHTTPSURLs(from: text)
+        guard let first = urls.first else { return nil }
+        let lowerPrompt = text.lowercased()
+        let urlLooksInteractive = urls.contains { u in
+            let lu = u.lowercased()
+            return lu.contains("amazon.com/your-orders") || lu.contains("/order") || lu.contains("/account")
+                || lu.contains("/cart") || lu.contains("/checkout") || lu.contains("/settings")
+                || lu.contains("mail.google.com") || lu.contains("myaccount")
+        }
+        let actionVerbs = [
+            "refund", "replace", "return", "click", "order", "cancel", "change this",
+            "book", "fill", "submit", "buy", "login", "sign in", "open in browser"
+        ]
+        if urlLooksInteractive || actionVerbs.contains(where: { lowerPrompt.contains($0) }) {
+            return first
+        }
+        return nil
     }
 
     private func buildBaseTranscript(

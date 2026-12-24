@@ -360,9 +360,9 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
 
     // MARK: - Agent Tool Execution Methods
 
-    func openURLForAgent(_ raw: String) async -> (ok: Bool, output: String, summary: String) {
+    func openURLForAgent(_ raw: String) async -> (ok: Bool, output: String, summary: String, needsUserAction: Bool, authReason: String) {
         guard let url = Self.normalizeURL(raw) else {
-            return (false, "Invalid URL '\(raw)'. Please provide a full https:// URL.", "Invalid browser URL")
+            return (false, "Invalid URL '\(raw)'. Please provide a full https:// URL.", "Invalid browser URL", false, "")
         }
         isAgentControlling = true
         hasLoadedPage = true
@@ -389,7 +389,7 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
         let snap = await inspectCurrentPage()
         recordVisit(url: currentURLString.isEmpty ? url.absoluteString : currentURLString, title: pageTitle, summary: snap.shortSummary)
         agentStatusText = "Viewing \(pageTitle.isEmpty ? host : String(pageTitle.prefix(36)))"
-        return (true, snap.formatted, "Opened \(host)")
+        return (true, snap.formatted, "Opened \(host)", snap.needsUserAction, snap.authReason)
     }
 
     func loadHTMLForTesting(_ html: String, baseURL: URL? = URL(string: "https://example.test/")) async {
@@ -408,13 +408,13 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
         try? await Task.sleep(for: .milliseconds(150))
     }
 
-    func inspectCurrentPage() async -> (formatted: String, shortSummary: String, needsUserAction: Bool) {
+    func inspectCurrentPage() async -> (formatted: String, shortSummary: String, needsUserAction: Bool, authReason: String) {
         let js = Self.inspectScript
         guard let raw = try? await evalJSString(js),
               let data = raw.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             let url = webView.url?.absoluteString ?? "(no page open)"
-            return ("Browser URL: \(url)\nPage could not be inspected yet. Open a URL with browser_open first.", "No page open", false)
+            return ("Browser URL: \(url)\nPage could not be inspected yet. Open a URL with browser_open first.", "No page open", false, "")
         }
 
         let url = (obj["url"] as? String) ?? webView.url?.absoluteString ?? ""
@@ -466,7 +466,7 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
         lines.append(text.isEmpty ? "(empty)" : text)
 
         let short = title.isEmpty ? (URL(string: url)?.host ?? "Page") : title
-        return (lines.joined(separator: "\n"), short, needsAuth)
+        return (lines.joined(separator: "\n"), short, needsAuth, authReason)
     }
 
     func clickElement(elementID: Int?, textFallback: String?, bypassApprovalForTests: Bool = false) async -> (ok: Bool, output: String, summary: String) {
@@ -916,9 +916,17 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
         if (hasCaptcha) {
           needsAuth = true;
           authReason = 'A human verification / CAPTCHA check is shown on this page.';
-        } else if (hasVisiblePassword || lowerURL.indexOf('/ap/signin') >= 0 || lowerURL.indexOf('/signin') >= 0 || lowerURL.indexOf('/login') >= 0) {
+        } else if (hasVisiblePassword
+          || lowerURL.indexOf('/ap/signin') >= 0
+          || lowerURL.indexOf('ap%2fsignin') >= 0
+          || lowerURL.indexOf('/signin') >= 0
+          || lowerURL.indexOf('/login') >= 0
+          || lowerURL.indexOf('/nojavascript') >= 0
+          || lowerSample.indexOf('verifying your browser') >= 0
+          || lowerSample.indexOf('verifying browser') >= 0
+          || (lowerSample.indexOf('sign in') >= 0 && lowerSample.indexOf('email or mobile phone') >= 0)) {
           needsAuth = true;
-          authReason = 'This page asks you to sign in to your account.';
+          authReason = 'This page asks you to sign in or verify your browser.';
         } else if (lowerTitle.indexOf('two-step') >= 0 || lowerSample.indexOf('two-step verification') >= 0 || lowerSample.indexOf('one-time password') >= 0 || lowerSample.indexOf('verification code') >= 0) {
           needsAuth = true;
           authReason = 'This page asks for a 2FA / verification code.';
