@@ -137,6 +137,7 @@ struct Message: Codable, Identifiable, Sendable {
     var attachments: [AttachmentRecord]?
     var toolCalls: [ToolActivity]?
     var generatedImages: [GeneratedImageRecord]?
+    var subAgentRuns: [SubAgentRunRecord]?
     var modelName: String?
     var createdAt: Date?
     var tokenCount: Int?
@@ -153,6 +154,7 @@ struct Message: Codable, Identifiable, Sendable {
         attachments: [AttachmentRecord]? = nil,
         toolCalls: [ToolActivity]? = nil,
         generatedImages: [GeneratedImageRecord]? = nil,
+        subAgentRuns: [SubAgentRunRecord]? = nil,
         modelName: String? = nil,
         createdAt: Date? = Date(),
         tokenCount: Int? = nil,
@@ -168,6 +170,7 @@ struct Message: Codable, Identifiable, Sendable {
         self.attachments = attachments
         self.toolCalls = toolCalls
         self.generatedImages = generatedImages
+        self.subAgentRuns = subAgentRuns
         self.modelName = modelName
         self.createdAt = createdAt
         self.tokenCount = tokenCount
@@ -371,13 +374,14 @@ struct AppSettings: Codable, Equatable, Sendable {
     var enableiCloudSync: Bool = false
     var shareOllamaOnLAN: Bool = false
     var hasCompletedOnboarding: Bool = false
+    var idleUnloadMinutes: Int = 5
     var updateGitHubRepo: String = "TheLambeosaurus/LambDa"
 
     enum CodingKeys: String, CodingKey {
         case ollamaBaseURL, selectedModel, experienceMode, codingMode, persona, contextLength, maxTokens
         case temperature, customInstructions, autoApproveReads, autoApproveEdits, showRightPane
         case workbenchOnLeft, didUpgradeWorkbenchV37, didUpgradeWorkbenchV371, didUpgradeCodexLayoutV38
-        case sendOnReturn, allowWebSearch, playBellSound, enableiCloudSync, shareOllamaOnLAN, hasCompletedOnboarding, updateGitHubRepo
+        case sendOnReturn, allowWebSearch, playBellSound, enableiCloudSync, shareOllamaOnLAN, hasCompletedOnboarding, idleUnloadMinutes, updateGitHubRepo
     }
 
     init() {}
@@ -414,6 +418,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         shareOllamaOnLAN = try c.decodeIfPresent(Bool.self, forKey: .shareOllamaOnLAN) ?? false
         // Existing upgraded installations already know their way around; fresh installs see the 20s welcome wizard
         hasCompletedOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? true
+        idleUnloadMinutes = try c.decodeIfPresent(Int.self, forKey: .idleUnloadMinutes) ?? 5
         let savedRepo = try c.decodeIfPresent(String.self, forKey: .updateGitHubRepo) ?? ""
         updateGitHubRepo = (savedRepo.isEmpty || savedRepo == "t1miller/LambDa") ? "TheLambeosaurus/LambDa" : savedRepo
     }

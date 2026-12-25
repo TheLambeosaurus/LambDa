@@ -313,30 +313,53 @@ struct WritingCanvasView: View {
                         Text(pending.range != nil ? "Proposed Selection Rewrite" : "Proposed Document Rewrite")
                             .font(.system(size: 12, weight: .semibold))
                         Spacer()
-                        Button("Accept") { desk.acceptCanvasPendingDiff() }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.green)
-                            .controlSize(.mini)
-                        Button("Reject", role: .destructive) { desk.rejectCanvasPendingDiff() }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                    }
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(verbatim: pending.original)
-                                .font(.system(size: 11.5))
-                                .padding(7)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
-                                .strikethrough()
-                            Text(verbatim: pending.proposed)
-                                .font(.system(size: 11.5))
-                                .padding(7)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                        Button {
+                            desk.acceptCanvasPendingDiff()
+                        } label: {
+                            Label("Accept", systemImage: "checkmark")
+                                .font(.system(size: 11, weight: .semibold))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 3.5)
+                                .background(Color.green.opacity(0.18), in: Capsule())
+                                .overlay(Capsule().stroke(Color.green.opacity(0.45), lineWidth: 1))
+                                .foregroundStyle(.green)
                         }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            desk.rejectCanvasPendingDiff()
+                        } label: {
+                            Text("Reject")
+                                .font(.system(size: 11, weight: .medium))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3.5)
+                                .background(Color.red.opacity(0.10), in: Capsule())
+                                .overlay(Capsule().stroke(Color.red.opacity(0.32), lineWidth: 1))
+                                .foregroundStyle(.red)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .frame(maxHeight: 170)
+                    let diffBoxes = VStack(alignment: .leading, spacing: 6) {
+                        Text(verbatim: pending.original)
+                            .font(.system(size: 11.5))
+                            .padding(7)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .background(Color.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
+                            .strikethrough()
+                        Text(verbatim: pending.proposed)
+                            .font(.system(size: 11.5))
+                            .padding(7)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    if pending.original.count + pending.proposed.count > 360 {
+                        ScrollView { diffBoxes }
+                            .frame(height: 155)
+                    } else {
+                        diffBoxes
+                    }
                 }
                 .padding(10)
                 .background(CodexTheme.cardBg)

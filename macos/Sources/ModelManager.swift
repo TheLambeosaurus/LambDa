@@ -180,53 +180,73 @@ struct ModelManagerSheet: View {
                 }
 
                 settingsCard(title: "Model Parameters") {
-                    HStack(spacing: 16) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text("Context Window").font(.caption).foregroundStyle(.secondary)
-                            Picker("Context", selection: $desk.settings.contextLength) {
-                                Text("4K (Fast)").tag(4096)
-                                Text("8K (Balanced)").tag(8192)
-                                Text("16K (Large)").tag(16384)
-                                Text("32K (Heavy)").tag(32768)
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 18) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("Context Window").font(.caption).foregroundStyle(.secondary)
+                                Picker("Context", selection: $desk.settings.contextLength) {
+                                    Text("4K (Fast)").tag(4096)
+                                    Text("8K (Balanced)").tag(8192)
+                                    Text("16K (Large)").tag(16384)
+                                    Text("32K (Heavy)").tag(32768)
+                                }
+                                .labelsHidden()
                             }
-                            .labelsHidden()
-                        }
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text("Temperature").font(.caption).foregroundStyle(.secondary)
-                            Picker("Temp", selection: $desk.settings.temperature) {
-                                ForEach(TemperaturePreset.allCases) { t in Text(t.rawValue).tag(t) }
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("Temperature").font(.caption).foregroundStyle(.secondary)
+                                Picker("Temp", selection: $desk.settings.temperature) {
+                                    ForEach(TemperaturePreset.allCases) { t in Text(t.rawValue).tag(t) }
+                                }
+                                .labelsHidden()
                             }
-                            .labelsHidden()
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("Auto-Free Idle RAM").font(.caption).foregroundStyle(.secondary)
+                                Picker("Idle RAM", selection: $desk.settings.idleUnloadMinutes) {
+                                    Text("Off").tag(0)
+                                    Text("2 min").tag(2)
+                                    Text("5 min").tag(5)
+                                    Text("10 min").tag(10)
+                                    Text("15 min").tag(15)
+                                }
+                                .labelsHidden()
+                            }
+                            Spacer()
                         }
-                        Spacer()
-                        Button {
-                            dismiss()
-                            desk.compactCurrentChat()
-                        } label: {
-                            Label("Compact Current Thread", systemImage: "arrow.down.right.and.arrow.up.left")
-                                .font(.system(size: 12))
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(desk.running || (desk.activeChat?.messages.count ?? 0) < 4)
 
-                        Button {
-                            desk.unloadRunningLocalModels()
-                        } label: {
-                            Label("Free RAM", systemImage: "memorychip")
-                                .font(.system(size: 12))
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(!desk.ollamaOnline)
-                        .help("Unload loaded Ollama models from RAM immediately")
+                        Divider().opacity(0.45)
 
-                        Button("Welcome Guide") {
-                            dismiss()
-                            desk.showOnboarding = true
+                        HStack(spacing: 10) {
+                            Button {
+                                dismiss()
+                                desk.compactCurrentChat()
+                            } label: {
+                                Label("Compact Current Thread", systemImage: "arrow.down.right.and.arrow.up.left")
+                                    .font(.system(size: 12))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(desk.running || (desk.activeChat?.messages.count ?? 0) < 4)
+
+                            Button {
+                                desk.unloadRunningLocalModels()
+                            } label: {
+                                Label("Free RAM Now", systemImage: "memorychip")
+                                    .font(.system(size: 12))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(!desk.ollamaOnline)
+                            .help("Unload loaded Ollama models from RAM immediately")
+
+                            Spacer()
+
+                            Button("Welcome Guide") {
+                                dismiss()
+                                desk.showOnboarding = true
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                     }
                 }
 
@@ -466,7 +486,32 @@ struct ModelManagerSheet: View {
                                     .font(.headline)
                             }
                             Spacer()
-                            Text("Private · On-Device · Zero internet")
+                            if desk.benchmarkingModels {
+                                HStack(spacing: 6) {
+                                    CalmSpinner(size: 11)
+                                    Text(desk.benchmarkStatus.isEmpty ? "Benchmarking…" : desk.benchmarkStatus)
+                                        .font(.caption)
+                                        .foregroundStyle(.blue)
+                                        .lineLimit(1)
+                                    Button("Stop") {
+                                        desk.cancelBenchmark()
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+                                }
+                            } else if desk.ollamaOnline && !desk.installedModels.isEmpty {
+                                Button {
+                                    desk.benchmarkAllInstalledModels()
+                                } label: {
+                                    Label("Benchmark Speed", systemImage: "gauge.with.dots.needle.67percent")
+                                        .font(.caption)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(desk.anyThreadRunning)
+                                .help("Measure real tok/s and TTFT on this Mac to supercharge Smart Auto routing")
+                            }
+                            Text("Private · On-Device")
                                 .font(.caption)
                                 .foregroundStyle(.green)
                         }
@@ -889,9 +934,23 @@ struct ModelManagerSheet: View {
                     if model.supportsTools { capPill("Tools", color: .blue) }
                     if model.supportsThinking { capPill("Think", color: .purple) }
                     if model.supportsVision { capPill("Vision", color: .orange) }
+                    if let bench = desk.modelBenchmarks[model.name] {
+                        capPill(bench.detailedBadge, color: .teal)
+                    }
                 }
             }
             Spacer()
+            if desk.ollamaOnline && !desk.benchmarkingModels && !desk.anyThreadRunning {
+                Button {
+                    desk.benchmarkSingleModel(model.name)
+                } label: {
+                    Image(systemName: "gauge.with.dots.needle.67percent")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Measure this model's real tok/s & TTFT on your Mac")
+            }
             if isActive {
                 Label("Active", systemImage: "checkmark.circle.fill")
                     .font(.system(size: 12, weight: .semibold))

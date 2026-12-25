@@ -72,8 +72,9 @@ enum StreamEngine {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
+        let alwaysThinks = modelAlwaysOpensThinkTag(model)
         let effectiveTemp = model.lowercased().hasPrefix("deepseek-r1") ? max(temperature, 0.55) : temperature
-        let effectivePredict = model.lowercased().hasPrefix("deepseek-r1") ? max(numPredict, 3072) : numPredict
+        let effectivePredict = (alwaysThinks || (supportsThinking && reason)) ? max(numPredict, 3072) : numPredict
         var body: [String: Any] = [
             "model": model,
             "messages": messages,
@@ -297,6 +298,7 @@ struct ChatRunState {
     var liveThinking: String = ""
     var liveTools: [ToolActivity] = []
     var liveImages: [GeneratedImageRecord] = []
+    var liveSubAgents: [SubAgentRunRecord] = []
     var status: String = ""
     var pendingApproval: PendingToolApproval? = nil
     var approvalContinuation: CheckedContinuation<ApprovalDecision, Never>? = nil
@@ -377,6 +379,10 @@ struct ChatRunState {
         get { activeRun?.liveImages ?? [] }
         set { if let id = current, activeRuns[id] != nil { activeRuns[id]?.liveImages = newValue } }
     }
+    var liveSubAgents: [SubAgentRunRecord] {
+        get { activeRun?.liveSubAgents ?? [] }
+        set { if let id = current, activeRuns[id] != nil { activeRuns[id]?.liveSubAgents = newValue } }
+    }
     var status: String {
         get { activeRun?.status ?? "" }
         set { if let id = current, activeRuns[id] != nil { activeRuns[id]?.status = newValue } }
@@ -453,6 +459,14 @@ struct ChatRunState {
     @Published var githubAvailable: Bool = false
     @Published var syncStatusMessage: String = ""
     @Published var lastAutoRoutedReason: String = ""
+    // LambDa 7.0: Model Speed Benchmarks, Auto-Idle RAM Reclaim & Parallel Sub-Agents
+    @Published var modelBenchmarks: [String: ModelBenchmarkRecord] = [:]
+    @Published var benchmarkingModels: Bool = false
+    @Published var benchmarkStatus: String = ""
+    var benchmarkTask: Task<Void, Never>? = nil
+    var lastLocalModelTurnEndedAt: Date? = nil
+    private var idleRAMReclaimTask: Task<Void, Never>? = nil
+    private var pendingParallelBoost: Bool = false
     private var routineSchedulerTask: Task<Void, Never>? = nil
     @Published var inspectorTab: InspectorTab = .browser
     @Published var selectedArtifactID: String? = nil
@@ -729,6 +743,7 @@ struct ChatRunState {
         memories = KnowledgeStore.loadMemories()
         spaces = KnowledgeStore.loadSpaces()
         routines = KnowledgeStore.loadRoutines()
+        modelBenchmarks = ModelBenchmarkStore.load()
         ollamaInstalledLocally = OllamaClient.detectOllamaInstallation() != nil
         Task {
             // Load Keychain keys off the main thread so startup never stalls on securityd IPC
@@ -751,6 +766,13 @@ struct ChatRunState {
                 try? await Task.sleep(for: .seconds(60))
                 guard !Task.isCancelled else { break }
                 self?.checkDueScheduledRoutines()
+            }
+        }
+        idleRAMReclaimTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled else { break }
+                await self?.checkIdleRAMReclaim()
             }
         }
         #endif
@@ -2082,6 +2104,14 @@ struct ChatRunState {
             prompt = ""
             startIsolatedWorktreeThread()
             return true
+        case "/parallel", "/agents":
+            guard !arg.isEmpty else {
+                problem = "Usage: /parallel <goal to split across 2–4 specialist sub-agents>"
+                return true
+            }
+            pendingParallelBoost = true
+            prompt = arg
+            return false
         case "/web", "/search":
             guard !arg.isEmpty else {
                 settings.allowWebSearch.toggle()
@@ -2144,6 +2174,8 @@ struct ChatRunState {
         }
         activeRuns.removeAll()
         routineSchedulerTask?.cancel()
+        idleRAMReclaimTask?.cancel()
+        benchmarkTask?.cancel()
         BonjourOllamaBroadcaster.shared.stop()
         compareJob?.cancel()
         try? FileManager.default.removeItem(at: lease)
@@ -2241,6 +2273,7 @@ struct ChatRunState {
             if !online && !useAppleOnDevice && modelCaps.contains("tools") {
                 schemas.append(contentsOf: VisualTools.toolSchemas)
                 schemas.append(contentsOf: AppleCalendarRemindersTools.toolSchemas)
+                schemas.append(SubAgentOrchestrator.toolSchema)
             }
             if !isEveryday && settings.codingMode == .agent {
                 if workspaceRoot != nil { schemas.append(contentsOf: WorkspaceTools.ollamaToolSchemas) }
@@ -2252,6 +2285,8 @@ struct ChatRunState {
             }
             return schemas
         }()
+        let requestedParallelMode = pendingParallelBoost
+        pendingParallelBoost = false
         let useTools = !online && !useAppleOnDevice && !combinedToolSchemas.isEmpty && modelCaps.contains("tools")
         let pastedURLs = WebResearch.extractHTTPSURLs(from: finalPrompt)
         let autoFetchPastedURLs = !online && webAllowed && !useTools && !pastedURLs.isEmpty
@@ -2351,15 +2386,19 @@ struct ChatRunState {
                 let cleanedThink = (runSnapshot?.liveThinking ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let finalTools = runSnapshot?.liveTools ?? []
                 let finalImages = runSnapshot?.liveImages ?? []
+                let finalSubAgents = runSnapshot?.liveSubAgents ?? []
 
                 activeRuns[targetChatID] = nil
+                if usesLocalOllama {
+                    lastLocalModelTurnEndedAt = Date()
+                }
                 // Release Atlas lease only if no other active thread is still running local Ollama
                 if !activeRuns.values.contains(where: \.usesLocalOllama) {
                     try? FileManager.default.removeItem(at: lease)
                 }
 
                 if let targetIdx = chats.firstIndex(where: { $0.id == targetChatID }) {
-                    if !cleanedDraft.isEmpty || !finalTools.isEmpty || !finalImages.isEmpty {
+                    if !cleanedDraft.isEmpty || !finalTools.isEmpty || !finalImages.isEmpty || !finalSubAgents.isEmpty {
                         let suffix = Task.isCancelled ? "\n\n[Stopped]" : ""
                         let body = cleanedDraft.isEmpty
                             ? (!finalImages.isEmpty ? "" : "(Completed tool actions)")
@@ -2371,6 +2410,7 @@ struct ChatRunState {
                             thinking: cleanedThink.isEmpty ? nil : cleanedThink,
                             toolCalls: finalTools.isEmpty ? nil : finalTools,
                             generatedImages: finalImages.isEmpty ? nil : finalImages,
+                            subAgentRuns: finalSubAgents.isEmpty ? nil : finalSubAgents,
                             modelName: useAppleOnDevice ? "Apple On-Device" : (cloudSel != nil ? "\(displayLabel) · \(cloudSel!.provider.shortName)" : displayLabel),
                             createdAt: Date(),
                             tokenCount: finalTokenCount,
@@ -2517,6 +2557,13 @@ struct ChatRunState {
                         directive = "\n\n[LambDa Picture Studio (100% Offline): Output a complete, colorful, self-contained ```svg fenced code block right in your reply (use viewBox=\"0 0 640 480\", <defs> gradients, background, and 15-30 clean layered vector shapes). LambDa automatically renders ```svg blocks into a crisp picture right inside chat! Do NOT refuse, do NOT call tools, and do NOT write Python/turtle/matplotlib code.]"
                     }
                     transcript[lastUserIdx]["content"] = existing + directive
+                }
+
+                if !skipModelLoop && requestedParallelMode && useTools,
+                   let lastUserIdx = transcript.lastIndex(where: { ($0["role"] as? String) == "user" }) {
+                    let existing = (transcript[lastUserIdx]["content"] as? String) ?? ""
+                    let webHint = webAllowed ? " Set `use_web: true` on tasks that benefit from live public web search." : " Keep `use_web: false` (offline mode)."
+                    transcript[lastUserIdx]["content"] = existing + "\n\n[LambDa Parallel Sub-Agents Mode: Decompose this request into 2 to 4 crisp, non-overlapping specialist subtasks and call `delegate_subtasks` RIGHT NOW.\(webHint) After all sub-agents report back, synthesize their findings into one polished final answer.]"
                 }
 
                 let maxAgentTurns = skipModelLoop ? 0 : (useTools ? (canUseWebTools ? 20 : 12) : 1)
@@ -2700,6 +2747,46 @@ struct ChatRunState {
                             activity.output = res.output
                             activity.summary = res.summary
                             activity.status = res.ok ? .completed : .failed
+                            activity.durationSeconds = Date().timeIntervalSince(startT)
+                            if let count = activeRuns[targetChatID]?.liveTools.count, toolIndex < count {
+                                activeRuns[targetChatID]?.liveTools[toolIndex] = activity
+                            }
+                        } else if rawCall.name == SubAgentOrchestrator.toolName {
+                            let subtasks = SubAgentOrchestrator.parseTasks(from: rawCall.arguments)
+                            let argsData = try? JSONSerialization.data(withJSONObject: rawCall.arguments, options: [.sortedKeys])
+                            let argsJSON = argsData.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                            activity = ToolActivity(
+                                id: rawCall.id,
+                                name: rawCall.name,
+                                summary: "Running \(subtasks.count) specialist sub-agent\(subtasks.count == 1 ? "" : "s")…",
+                                argumentsJSON: argsJSON,
+                                status: .running
+                            )
+                            activeRuns[targetChatID]?.liveTools.append(activity)
+                            toolIndex = (activeRuns[targetChatID]?.liveTools.count ?? 1) - 1
+                            setRunStatus("Coordinating \(subtasks.count) sub-agents…")
+                            let startT = Date()
+                            let subRes = await SubAgentOrchestrator.runSubtasks(
+                                tasks: subtasks,
+                                allowWeb: webAllowed,
+                                useAppleOnDevice: useAppleOnDevice,
+                                cloudSel: cloudSel,
+                                cloudAPIKey: cloudAPIKey,
+                                localBaseURL: baseURL,
+                                localModel: modelName,
+                                localSupportsThinking: modelCaps.contains("thinking"),
+                                localNumCtx: effectiveCtxLen,
+                                displayModelName: displayLabel,
+                                onProgress: { updated in
+                                    self.activeRuns[targetChatID]?.liveSubAgents = updated
+                                    let done = updated.filter { $0.status == .completed }.count
+                                    setRunStatus("Sub-agents: \(done)/\(updated.count) done…")
+                                }
+                            )
+                            let completedCount = subRes.records.filter { $0.status == .completed }.count
+                            activity.output = subRes.combinedReport
+                            activity.summary = "Sub-agents completed (\(completedCount)/\(subRes.records.count))"
+                            activity.status = completedCount > 0 ? .completed : .failed
                             activity.durationSeconds = Date().timeIntervalSince(startT)
                             if let count = activeRuns[targetChatID]?.liveTools.count, toolIndex < count {
                                 activeRuns[targetChatID]?.liveTools[toolIndex] = activity

@@ -1273,6 +1273,11 @@ struct Main: View {
                 }
             }
 
+            // Parallel Sub-Agents Synthesis Breakdown
+            if let runs = msg.subAgentRuns, !runs.isEmpty {
+                SubAgentsProgressCard(runs: runs)
+            }
+
             // Rich Markdown Body directly on the Quiet Canvas
             if !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 MarkdownView(
@@ -1427,6 +1432,10 @@ struct Main: View {
                         inlineToolPill(tool)
                     }
                 }
+            }
+
+            if !d.liveSubAgents.isEmpty {
+                SubAgentsProgressCard(runs: d.liveSubAgents)
             }
 
             if !d.liveImages.isEmpty {
@@ -2350,6 +2359,7 @@ struct Main: View {
 
     private func modelMenuLabel(_ model: InstalledModel) -> String {
         var tags: [String] = []
+        if let bench = d.modelBenchmarks[model.name] { tags.append(bench.compactBadge) }
         if model.isCodingSpecialized { tags.append("Code") }
         if model.supportsTools { tags.append("Tools") }
         if model.supportsThinking { tags.append("Think") }
@@ -2481,6 +2491,22 @@ struct ThinkingDisclosureView: View {
 
 #if !QA
 @MainActor final class LambDaAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.servicesProvider = LambDaServicesProvider.shared
+        NSUpdateDynamicServices()
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            if url.scheme?.lowercased() == "lambda" {
+                LambDaServicesProvider.shared.handleIncomingURL(url)
+            } else if url.isFileURL {
+                NSApp.activate(ignoringOtherApps: true)
+                Desk.shared.handleDroppedOrPickedURL(url)
+            }
+        }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         Desk.shared.cleanupBeforeQuit()
     }

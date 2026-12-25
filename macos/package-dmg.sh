@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION="6.0"
+VERSION="7.0"
 NOTARY_PROFILE="${NOTARY_PROFILE:-}"
 DIST_DIR="$(cd .. && pwd)/Dist"
 STAGE_DIR="$(mktemp -d)"
@@ -35,8 +35,8 @@ if [ -f "Assets/DMGBackground.png" ]; then
 fi
 
 cat >"$CONTENT_DIR/How to Install.txt" <<'EOF'
-LambDa 6.0 — Effortless Apple Ecosystem Assistant & Pro Workstation!
-====================================================================
+LambDa 7.0 — Private Everyday Companion, Parallel Sub-Agents & Pro Workstation!
+===============================================================================
 
 REQUIREMENTS
 - macOS 14.0 (Sonoma) or newer (Apple Silicon or Intel Mac)

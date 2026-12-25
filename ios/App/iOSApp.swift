@@ -94,11 +94,8 @@ struct IOSChatRootView: View {
                 LambDaDeepLinkBridge.shared.flushQueued()
             }
             .onOpenURL { url in
-                if url.scheme?.lowercased() == "lambda",
-                   let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
-                   let q = comps.queryItems?.first(where: { $0.name == "q" || $0.name == "prompt" })?.value,
-                   !q.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    LambDaDeepLinkBridge.shared.deliver(prompt: q, autoSend: true)
+                if let payload = LambDaDeepLinkParser.parse(url) {
+                    LambDaDeepLinkBridge.shared.deliver(prompt: payload.prompt, autoSend: payload.autoSend)
                 }
             }
             .onChange(of: photoPickerItem) {

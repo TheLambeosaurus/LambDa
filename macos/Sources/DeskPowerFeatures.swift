@@ -51,7 +51,8 @@ extension Desk {
                     isCoding: m.isCodingSpecialized,
                     supportsVision: m.supportsVision,
                     supportsTools: m.supportsTools,
-                    contextLength: m.contextLength ?? settings.contextLength
+                    contextLength: m.contextLength ?? settings.contextLength,
+                    measuredTPS: modelBenchmarks[m.name]?.tokensPerSecond
                 ))
             }
         }

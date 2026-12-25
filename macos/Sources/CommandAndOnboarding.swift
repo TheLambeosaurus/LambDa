@@ -254,6 +254,16 @@ struct CommandPaletteSheet: View {
             PaletteEntry(id: "act:unload", title: "Unload Local Models (Free RAM)", subtitle: "Reclaim unified memory from loaded Ollama models", category: "Action", icon: "memorychip") {
                 desk.unloadRunningLocalModels()
             },
+            PaletteEntry(id: "act:bench", title: "Benchmark Local Models", subtitle: "Measure real tok/s and TTFT to optimize Smart Auto routing", category: "Action", icon: "gauge.with.dots.needle.67percent") {
+                desk.modelManagerTab = .offline
+                desk.showModelManager = true
+                desk.benchmarkAllInstalledModels()
+            },
+            PaletteEntry(id: "act:parallel", title: "Parallel Sub-Agents (/parallel)", subtitle: "Fan out 2–4 specialist workers to research or analyze together", category: "Action", icon: "person.3.sequence.fill") {
+                if !desk.prompt.hasPrefix("/parallel ") {
+                    desk.prompt = "/parallel " + desk.prompt
+                }
+            },
             PaletteEntry(id: "act:sync", title: "Sync Chats & Memories via iCloud Drive", subtitle: "Merge threads with your iPhone privately", category: "Action", icon: "icloud.and.arrow.up") {
                 desk.syncWithiCloudNow()
             },

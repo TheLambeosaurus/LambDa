@@ -67,6 +67,26 @@ import Foundation
         check(IOSWebResearch.shouldAutoSearch(prompt: "What is the latest SwiftUI version?"), "shouldAutoSearch triggers for factual/latest questions")
         check(!IOSWebResearch.shouldAutoSearch(prompt: "Hi there"), "shouldAutoSearch skips casual short greetings")
 
+        // 5. LambDa 7.0 iOS Share Extension & Siri lambda:// handoff parser
+        let shareURL = LambDaDeepLinkParser.buildShareURL(
+            text: "Explain this recipe simply",
+            urlString: "https://example.com/soup",
+            title: "Tomato Soup",
+            autoSend: true
+        )
+        let parsedShare = shareURL.flatMap { LambDaDeepLinkParser.parse($0) }
+        check(
+            parsedShare?.autoSend == true
+                && (parsedShare?.prompt.contains("Explain this recipe simply") ?? false)
+                && (parsedShare?.prompt.contains("https://example.com/soup") ?? false),
+            "LambDaDeepLinkParser round-trips Share Extension Safari link + instruction cleanly"
+        )
+        let siriAsk = LambDaDeepLinkParser.parse(URL(string: "lambda://ask?q=Dinner%20ideas")!)
+        check(
+            siriAsk?.prompt == "Dinner ideas" && siriAsk?.autoSend == true,
+            "LambDaDeepLinkParser parses Siri/Action Button lambda://ask deep links"
+        )
+
         print("IOSChecks Total", count, "failures", errors)
         if errors > 0 { exit(1) }
     }

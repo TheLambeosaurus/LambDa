@@ -12,6 +12,7 @@ SOURCES=(
   Sources/StorageAndLogs.swift
   Sources/PowerTools.swift
   Sources/AppleEcosystemTools.swift
+  Sources/SubAgentAndBenchmark.swift
   Sources/CommandAndOnboarding.swift
   Sources/WritingCanvas.swift
   Sources/DeskPowerFeatures.swift
@@ -50,8 +51,31 @@ cat >"$APP_PATH/Contents/Info.plist" <<'EOF'
 <key>CFBundleExecutable</key><string>LambDa</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>LambDa.icns</string>
-<key>CFBundleVersion</key><string>25</string>
-<key>CFBundleShortVersionString</key><string>6.0</string>
+<key>CFBundleVersion</key><string>26</string>
+<key>CFBundleShortVersionString</key><string>7.0</string>
+<key>CFBundleURLTypes</key>
+<array>
+  <dict>
+    <key>CFBundleURLName</key><string>com.trentonrobison.lambda</string>
+    <key>CFBundleURLSchemes</key><array><string>lambda</string></array>
+  </dict>
+</array>
+<key>NSServices</key>
+<array>
+  <dict>
+    <key>NSMenuItem</key>
+    <dict>
+      <key>default</key><string>Ask LambDa</string>
+    </dict>
+    <key>NSMessage</key><string>askLambDaFromService</string>
+    <key>NSPortName</key><string>LambDa</string>
+    <key>NSSendTypes</key>
+    <array>
+      <string>public.utf8-plain-text</string>
+      <string>public.file-url</string>
+    </array>
+  </dict>
+</array>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
 <key>NSHighResolutionCapable</key><true/>
@@ -71,4 +95,4 @@ else
   codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_PATH"
 fi
 
-echo "Built Universal $APP_PATH (6.0 build 25, macOS 14.0+, arm64 + x86_64)"
+echo "Built Universal $APP_PATH (7.0 build 26, macOS 14.0+, arm64 + x86_64)"

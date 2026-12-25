@@ -1312,6 +1312,101 @@ import AppKit
         let semHits = DocumentRAG.search(query: "Can I bring my dog?", in: [semDoc], topK: 2)
         check(semHits.first?.chunk.pageNumber == 2, "Hybrid Semantic + BM25 RAG finds conceptual pet/dog clause with zero exact word overlap")
 
+        // 23. LambDa 7.0 Parallel Sub-Agents, Real Model Benchmarks, Auto-Idle RAM Reclaim & System Handoff
+        // 23a. delegate_subtasks schema validation & task parser cap (max 4)
+        let rawSubArgs: [String: Any] = [
+            "tasks": [
+                ["role": "Pricing Analyst", "prompt": "Compare M4 Air vs Pro price", "use_web": true],
+                ["role": "Battery Tester", "prompt": "Compare battery life", "use_web": false],
+                ["role": "Portability", "prompt": "Compare weight", "use_web": false],
+                ["role": "Display", "prompt": "Compare screens", "use_web": false],
+                ["role": "Overflow Ignored", "prompt": "Should be capped at 4", "use_web": false]
+            ]
+        ]
+        let subVal = ToolCallValidator.validate(name: SubAgentOrchestrator.toolName, arguments: rawSubArgs, parseError: nil, schemas: [SubAgentOrchestrator.toolSchema])
+        let parsedSubTasks = SubAgentOrchestrator.parseTasks(from: rawSubArgs)
+        check(
+            subVal.isValid && parsedSubTasks.count == 4 && parsedSubTasks[0].role == "Pricing Analyst" && parsedSubTasks[0].useWeb,
+            "SubAgentOrchestrator validates delegate_subtasks schema and caps tasks cleanly at 4"
+        )
+
+        // 23b. ModelBenchmarkStore persistence + speed-weighted SmartModelRouter candidates
+        let benchDesk = Desk()
+        benchDesk.ollamaOnline = true
+        benchDesk.installedModels = [
+            InstalledModel(name: "gemma4:12b", sizeBytes: 7_700_000_000, parameterSize: "12B", quantization: "nvfp4", family: "gemma4", runner: "mlx", capabilities: ["completion", "tools", "vision"], contextLength: 32768),
+            InstalledModel(name: "qwen3:4b", sizeBytes: 2_500_000_000, parameterSize: "4B", quantization: "Q4_K_M", family: "qwen3", runner: "ggml", capabilities: ["completion", "tools"], contextLength: 32768)
+        ]
+        benchDesk.modelBenchmarks = [
+            "gemma4:12b": ModelBenchmarkRecord(modelID: "gemma4:12b", ttftMs: 420, tokensPerSecond: 36.5, outputTokens: 60),
+            "qwen3:4b": ModelBenchmarkRecord(modelID: "qwen3:4b", ttftMs: 140, tokensPerSecond: 78.2, outputTokens: 60)
+        ]
+        ModelBenchmarkStore.save(benchDesk.modelBenchmarks)
+        let reloadedBench = ModelBenchmarkStore.load()
+        let routedCandidates = benchDesk.buildRoutingCandidates()
+        let quickChoice = SmartModelRouter.chooseModel(
+            prompt: "What is the capital of Japan?",
+            hasImages: false,
+            hasWorkspace: false,
+            estimatedPromptTokens: 20,
+            prefersCodeMode: false,
+            allowCloudFallback: false,
+            candidates: routedCandidates
+        )
+        check(
+            reloadedBench["qwen3:4b"]?.tokensPerSecond == 78.2
+                && routedCandidates.first(where: { $0.id == "qwen3:4b" })?.measuredTPS == 78.2
+                && quickChoice?.modelID == "qwen3:4b"
+                && (quickChoice?.reason.contains("78 tok/s") ?? false),
+            "ModelBenchmarkStore persists speeds and feeds measured tok/s into SmartModelRouter"
+        )
+
+        // 23c. Auto-Idle RAM Reclaim logic (respects Off, active runs, and elapsed timeout)
+        benchDesk.runningModels = [RunningModel(name: "gemma4:12b", sizeVRAM: 7_700_000_000, contextLength: 8192)]
+        benchDesk.settings.idleUnloadMinutes = 5
+        benchDesk.lastLocalModelTurnEndedAt = Date().addingTimeInterval(-120) // only 2m idle -> keep loaded
+        let tooSoon = benchDesk.shouldAutoUnloadIdleModels()
+        benchDesk.lastLocalModelTurnEndedAt = Date().addingTimeInterval(-360) // 6m idle -> unload!
+        let readyToUnload = benchDesk.shouldAutoUnloadIdleModels()
+        benchDesk.settings.idleUnloadMinutes = 0 // Off -> never auto-unload
+        let disabledUnload = benchDesk.shouldAutoUnloadIdleModels()
+        check(
+            !tooSoon && readyToUnload && !disabledUnload,
+            "Auto-Idle RAM Reclaim unloads local models only after configured inactivity threshold"
+        )
+
+        // 23d. AppSettings backward-compatible decode defaults idleUnloadMinutes = 5
+        let v7Settings = try JSONDecoder().decode(AppSettings.self, from: Data("{\"selectedModel\":\"gemma4:12b\"}".utf8))
+        check(v7Settings.idleUnloadMinutes == 5, "AppSettings decodes existing configs cleanly with default 5-minute idle RAM unload")
+
+        // 23e. Cross-platform lambda:// deep-link parser & Message.subAgentRuns persistence
+        let builtShareURL = LambDaDeepLinkParser.buildShareURL(text: "Explain this article", urlString: "https://example.org/news", title: "News", autoSend: true)
+        let parsedShare = builtShareURL.flatMap { LambDaDeepLinkParser.parse($0) }
+        let msgWithSub = Message(
+            role: "assistant",
+            content: "Unified answer",
+            subAgentRuns: [SubAgentRunRecord(role: "Researcher", prompt: "Find facts", status: .completed, output: "Found 3 facts", durationSeconds: 1.8, usedWeb: true)]
+        )
+        let msgRoundTrip = try JSONDecoder().decode(Message.self, from: try JSONEncoder().encode(msgWithSub))
+        check(
+            parsedShare?.autoSend == true
+                && (parsedShare?.prompt.contains("https://example.org/news") ?? false)
+                && msgRoundTrip.subAgentRuns?.first?.role == "Researcher"
+                && msgRoundTrip.subAgentRuns?.first?.usedWeb == true,
+            "LambDaDeepLinkParser handoff URLs and Message.subAgentRuns persist cleanly across sessions"
+        )
+
+        // 23f. /parallel slash command handling
+        let slashDesk = Desk()
+        slashDesk.prompt = "/parallel Compare Swift Actors vs DispatchQueue"
+        let handledBare = slashDesk.tryHandleSlashCommand("/parallel")
+        let handledWithGoal = slashDesk.tryHandleSlashCommand("/parallel Compare Swift Actors vs DispatchQueue")
+        check(
+            handledBare == true && slashDesk.problem.contains("Usage: /parallel")
+                && handledWithGoal == false && slashDesk.prompt == "Compare Swift Actors vs DispatchQueue",
+            "/parallel slash command validates empty input and arms Parallel Sub-Agents mode cleanly"
+        )
+
         print("CodingQA Total", count, "failures", errors)
         if errors > 0 { exit(1) }
     }

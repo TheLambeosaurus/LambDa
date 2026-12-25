@@ -22,7 +22,34 @@
 		AA0000140000000000000014 /* iOSNetworkAndSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000160000000000000016 /* iOSNetworkAndSync.swift */; };
 		AA0000150000000000000015 /* iOSAppIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000170000000000000017 /* iOSAppIntents.swift */; };
 		AA0000070000000000000007 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000070000000000000007 /* Assets.xcassets */; };
+		AA0000210000000000000021 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000210000000000000021 /* ShareViewController.swift */; };
+		AA0000220000000000000022 /* KnowledgeCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000130000000000000013 /* KnowledgeCore.swift */; };
+		AA0000230000000000000023 /* LambDaShareExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = BB0000230000000000000023 /* LambDaShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		CC0000250000000000000025 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = EE0000020000000000000002 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = EE0000210000000000000021;
+			remoteInfo = LambDaShareExtension;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		CC0000240000000000000024 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				AA0000230000000000000023 /* LambDaShareExtension.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		BB0000010000000000000001 /* iOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSApp.swift; sourceTree = "<group>"; };
@@ -42,10 +69,20 @@
 		BB0000070000000000000007 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		BB0000080000000000000008 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		BB0000090000000000000009 /* LambDa.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LambDa.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		BB0000210000000000000021 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
+		BB0000220000000000000022 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		BB0000230000000000000023 /* LambDaShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = LambDaShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		CC0000010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CC0000210000000000000021 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -59,6 +96,7 @@
 			isa = PBXGroup;
 			children = (
 				DD0000020000000000000002 /* App */,
+				DD0000210000000000000021 /* ShareExtension */,
 				DD0000030000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -86,10 +124,20 @@
 			path = App;
 			sourceTree = "<group>";
 		};
+		DD0000210000000000000021 /* ShareExtension */ = {
+			isa = PBXGroup;
+			children = (
+				BB0000210000000000000021 /* ShareViewController.swift */,
+				BB0000220000000000000022 /* Info.plist */,
+			);
+			path = ShareExtension;
+			sourceTree = "<group>";
+		};
 		DD0000030000000000000003 /* Products */ = {
 			isa = PBXGroup;
 			children = (
 				BB0000090000000000000009 /* LambDa.app */,
+				BB0000230000000000000023 /* LambDaShareExtension.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -104,15 +152,34 @@
 				CC0000020000000000000002 /* Sources */,
 				CC0000010000000000000001 /* Frameworks */,
 				CC0000030000000000000003 /* Resources */,
+				CC0000240000000000000024 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				CC0000260000000000000026 /* PBXTargetDependency */,
 			);
 			name = LambDa;
 			productName = LambDa;
 			productReference = BB0000090000000000000009 /* LambDa.app */;
 			productType = "com.apple.product-type.application";
+		};
+		EE0000210000000000000021 /* LambDaShareExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FF0000210000000000000021 /* Build configuration list for PBXNativeTarget "LambDaShareExtension" */;
+			buildPhases = (
+				CC0000220000000000000022 /* Sources */,
+				CC0000210000000000000021 /* Frameworks */,
+				CC0000230000000000000023 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = LambDaShareExtension;
+			productName = LambDaShareExtension;
+			productReference = BB0000230000000000000023 /* LambDaShareExtension.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -125,6 +192,9 @@
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
 					EE0000010000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					EE0000210000000000000021 = {
 						CreatedOnToolsVersion = 16.0;
 					};
 				};
@@ -143,6 +213,7 @@
 			projectRoot = "";
 			targets = (
 				EE0000010000000000000001 /* LambDa */,
+				EE0000210000000000000021 /* LambDaShareExtension */,
 			);
 		};
 /* End PBXProject section */
@@ -153,6 +224,13 @@
 			buildActionMask = 2147483647;
 			files = (
 				AA0000070000000000000007 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CC0000230000000000000023 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -180,7 +258,24 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		CC0000220000000000000022 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0000210000000000000021 /* ShareViewController.swift in Sources */,
+				AA0000220000000000000022 /* KnowledgeCore.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		CC0000260000000000000026 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = EE0000210000000000000021 /* LambDaShareExtension */;
+			targetProxy = CC0000250000000000000025 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		FF0000020000000000000002 /* Debug */ = {
@@ -214,7 +309,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 11;
+				CURRENT_PROJECT_VERSION = 12;
 				DEVELOPMENT_TEAM = 6Q92BDDXU3;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
@@ -223,7 +318,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 6.0;
+				MARKETING_VERSION = 7.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.trentonrobison.lambda.ios;
 				PRODUCT_NAME = LambDa;
 				SWIFT_VERSION = 5.0;
@@ -236,7 +331,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 11;
+				CURRENT_PROJECT_VERSION = 12;
 				DEVELOPMENT_TEAM = 6Q92BDDXU3;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
@@ -245,9 +340,57 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 6.0;
+				MARKETING_VERSION = 7.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.trentonrobison.lambda.ios;
 				PRODUCT_NAME = LambDa;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		FF0000220000000000000022 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 12;
+				DEVELOPMENT_TEAM = 6Q92BDDXU3;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ShareExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 7.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.trentonrobison.lambda.ios.ShareExtension;
+				PRODUCT_NAME = LambDaShareExtension;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		FF0000230000000000000023 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 12;
+				DEVELOPMENT_TEAM = 6Q92BDDXU3;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ShareExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 7.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.trentonrobison.lambda.ios.ShareExtension;
+				PRODUCT_NAME = LambDaShareExtension;
+				SKIP_INSTALL = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -270,6 +413,15 @@
 			buildConfigurations = (
 				FF0000050000000000000005 /* Debug */,
 				FF0000060000000000000006 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		FF0000210000000000000021 /* Build configuration list for PBXNativeTarget "LambDaShareExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FF0000220000000000000022 /* Debug */,
+				FF0000230000000000000023 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

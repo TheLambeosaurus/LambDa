@@ -543,6 +543,7 @@ public struct RoutingCandidate: Sendable {
     public var supportsVision: Bool
     public var supportsTools: Bool
     public var contextLength: Int
+    public var measuredTPS: Double?
 
     public init(
         id: String,
@@ -552,7 +553,8 @@ public struct RoutingCandidate: Sendable {
         isCoding: Bool,
         supportsVision: Bool,
         supportsTools: Bool,
-        contextLength: Int
+        contextLength: Int,
+        measuredTPS: Double? = nil
     ) {
         self.id = id
         self.displayName = displayName
@@ -562,11 +564,26 @@ public struct RoutingCandidate: Sendable {
         self.supportsVision = supportsVision
         self.supportsTools = supportsTools
         self.contextLength = contextLength
+        self.measuredTPS = measuredTPS
     }
 }
 
 public enum SmartModelRouter {
     public static let autoModelID = "auto:smart"
+
+    private static func speedSuffix(_ tps: Double?) -> String {
+        guard let tps, tps > 0 else { return "" }
+        return String(format: " · %.0f tok/s", tps)
+    }
+
+    private static func fastestFirst(_ list: [RoutingCandidate]) -> [RoutingCandidate] {
+        list.enumerated().sorted { lhs, rhs in
+            let lSpeed = lhs.element.measuredTPS ?? -1
+            let rSpeed = rhs.element.measuredTPS ?? -1
+            if abs(lSpeed - rSpeed) > 0.5 { return lSpeed > rSpeed }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
+    }
 
     public static func chooseModel(
         prompt: String,
@@ -582,10 +599,10 @@ public enum SmartModelRouter {
         let cloud = candidates.filter { !$0.isLocal }
         let lower = prompt.lowercased()
 
-        // 1. Vision required -> pick local vision model first, else cloud vision
+        // 1. Vision required -> pick fastest local vision model first, else cloud vision
         if hasImages {
-            if let lv = local.first(where: \.supportsVision) {
-                return (lv.id, "Auto → \(lv.displayName) (local vision)")
+            if let lv = fastestFirst(local.filter(\.supportsVision)).first {
+                return (lv.id, "Auto → \(lv.displayName) (local vision\(speedSuffix(lv.measuredTPS)))")
             }
             if allowCloudFallback, let cv = cloud.first(where: \.supportsVision) {
                 return (cv.id, "Auto → \(cv.displayName) (cloud vision)")
@@ -602,29 +619,35 @@ public enum SmartModelRouter {
             }
         }
 
-        // 3. Coding / workspace agent -> prefer local coding+tools model
+        // 3. Coding / workspace agent -> prefer local coding+tools model (tie-break by measured tok/s!)
         let looksCoding = hasWorkspace || prefersCodeMode
             || lower.contains("swift") || lower.contains("python") || lower.contains("refactor")
             || lower.contains("debug") || lower.contains("unit test") || lower.contains("git diff")
         if looksCoding {
-            if let coder = local.first(where: { $0.isCoding && $0.supportsTools })
-                ?? local.first(where: { $0.supportsTools && !$0.isFast })
-                ?? local.first(where: \.supportsTools) {
-                return (coder.id, "Auto → \(coder.displayName) (coding)")
+            if let coder = fastestFirst(local.filter { $0.isCoding && $0.supportsTools }).first
+                ?? fastestFirst(local.filter { $0.supportsTools && !$0.isFast }).first
+                ?? fastestFirst(local.filter(\.supportsTools)).first {
+                return (coder.id, "Auto → \(coder.displayName) (coding\(speedSuffix(coder.measuredTPS)))")
             }
         }
 
-        // 4. Quick short factual/casual prompt without tools/URLs -> fast lightweight local model
+        // 4. Quick short factual/casual prompt without tools/URLs -> fastest measured local model or compact fast model
         let isSimpleShort = prompt.count < 90 && !lower.contains("http") && !lower.contains("draw")
             && !lower.contains("chart") && !lower.contains("diagram") && !lower.contains("mermaid")
             && !hasWorkspace
-        if isSimpleShort, let fastLocal = local.first(where: \.isFast) {
-            return (fastLocal.id, "Auto → \(fastLocal.displayName) (fast local)")
+        if isSimpleShort {
+            let measuredFast = fastestFirst(local.filter { ($0.measuredTPS ?? 0) >= 35.0 })
+            if let fastMeasured = measuredFast.first {
+                return (fastMeasured.id, "Auto → \(fastMeasured.displayName) (fast local\(speedSuffix(fastMeasured.measuredTPS)))")
+            }
+            if let fastLocal = fastestFirst(local.filter(\.isFast)).first {
+                return (fastLocal.id, "Auto → \(fastLocal.displayName) (fast local\(speedSuffix(fastLocal.measuredTPS)))")
+            }
         }
 
-        // 5. Balanced default -> strongest local tool-capable model, then any local, then cloud
-        if let strongLocal = local.first(where: { $0.supportsTools && !$0.isFast }) ?? local.first {
-            return (strongLocal.id, "Auto → \(strongLocal.displayName) (private local)")
+        // 5. Balanced default -> strongest local tool-capable model (tie-break by measured tok/s), then any local, then cloud
+        if let strongLocal = fastestFirst(local.filter { $0.supportsTools && !$0.isFast }).first ?? fastestFirst(local).first {
+            return (strongLocal.id, "Auto → \(strongLocal.displayName) (private local\(speedSuffix(strongLocal.measuredTPS)))")
         }
         if let firstCloud = cloud.first {
             return (firstCloud.id, "Auto → \(firstCloud.displayName)")
@@ -827,5 +850,162 @@ public enum SyncMergeEngine {
             }
         }
         return map.values.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+    }
+}
+
+// MARK: - 6. Real Model Speed Benchmarks, Parallel Sub-Agents & Cross-Platform Deep Links (LambDa 7.0)
+
+public struct ModelBenchmarkRecord: Codable, Identifiable, Hashable, Sendable {
+    public var id: String { modelID }
+    public var modelID: String
+    public var ttftMs: Int
+    public var tokensPerSecond: Double
+    public var outputTokens: Int
+    public var measuredAt: Date
+
+    public init(
+        modelID: String,
+        ttftMs: Int,
+        tokensPerSecond: Double,
+        outputTokens: Int,
+        measuredAt: Date = Date()
+    ) {
+        self.modelID = modelID
+        self.ttftMs = max(1, ttftMs)
+        self.tokensPerSecond = max(0, tokensPerSecond)
+        self.outputTokens = max(0, outputTokens)
+        self.measuredAt = measuredAt
+    }
+
+    public var compactBadge: String {
+        String(format: "%.0f tok/s", tokensPerSecond)
+    }
+
+    public var detailedBadge: String {
+        String(format: "%.1f tok/s · %dms TTFT", tokensPerSecond, ttftMs)
+    }
+}
+
+public enum SubAgentStatus: String, Codable, Sendable {
+    case pending
+    case running
+    case completed
+    case failed
+}
+
+public struct SubAgentRunRecord: Codable, Identifiable, Hashable, Sendable {
+    public var id: String
+    public var role: String
+    public var prompt: String
+    public var status: SubAgentStatus
+    public var output: String
+    public var modelName: String?
+    public var durationSeconds: Double?
+    public var usedWeb: Bool
+
+    public init(
+        id: String = UUID().uuidString,
+        role: String,
+        prompt: String,
+        status: SubAgentStatus = .pending,
+        output: String = "",
+        modelName: String? = nil,
+        durationSeconds: Double? = nil,
+        usedWeb: Bool = false
+    ) {
+        self.id = id
+        self.role = role
+        self.prompt = prompt
+        self.status = status
+        self.output = output
+        self.modelName = modelName
+        self.durationSeconds = durationSeconds
+        self.usedWeb = usedWeb
+    }
+}
+
+public struct LambDaDeepLinkPayload: Equatable, Sendable {
+    public var prompt: String
+    public var autoSend: Bool
+    public var sharedURL: String?
+    public var filePath: String?
+
+    public init(prompt: String, autoSend: Bool = false, sharedURL: String? = nil, filePath: String? = nil) {
+        self.prompt = prompt
+        self.autoSend = autoSend
+        self.sharedURL = sharedURL
+        self.filePath = filePath
+    }
+}
+
+public enum LambDaDeepLinkParser {
+    /// Parses `lambda://ask?q=...&auto=1` and `lambda://share?text=...&url=...&title=...&file=...` cleanly across macOS and iOS.
+    public static func parse(_ url: URL) -> LambDaDeepLinkPayload? {
+        guard url.scheme?.lowercased() == "lambda" else { return nil }
+        guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        let items = comps.queryItems ?? []
+        func val(_ keys: String...) -> String? {
+            for k in keys {
+                if let raw = items.first(where: { $0.name.lowercased() == k })?.value {
+                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty { return trimmed }
+                }
+            }
+            return nil
+        }
+
+        let host = (comps.host ?? "").lowercased()
+        let autoFlag = val("auto", "send")?.lowercased()
+        let autoSend: Bool = {
+            if let autoFlag { return autoFlag == "1" || autoFlag == "true" || autoFlag == "yes" }
+            return host == "ask"
+        }()
+
+        let filePath = val("file", "path")
+        let sharedURL = val("url", "link")
+        let title = val("title")
+
+        if let q = val("q", "prompt", "text") {
+            var body = q
+            if let sharedURL, !body.contains(sharedURL) {
+                body += "\n\(sharedURL)"
+            }
+            return LambDaDeepLinkPayload(prompt: body, autoSend: autoSend, sharedURL: sharedURL, filePath: filePath)
+        }
+
+        if let sharedURL {
+            let prefix = title.map { "Summarize or help with \"\($0)\": " } ?? "Summarize or help with this link: "
+            return LambDaDeepLinkPayload(prompt: prefix + sharedURL, autoSend: autoSend, sharedURL: sharedURL, filePath: filePath)
+        }
+
+        if let filePath {
+            let name = URL(fileURLWithPath: filePath).lastPathComponent
+            return LambDaDeepLinkPayload(prompt: "Help me analyze \(name).", autoSend: false, sharedURL: nil, filePath: filePath)
+        }
+
+        return nil
+    }
+
+    /// Builds a clean `lambda://share?...` handoff URL (used by iOS Share Extension & macOS integrations).
+    public static func buildShareURL(text: String? = nil, urlString: String? = nil, title: String? = nil, autoSend: Bool = false) -> URL? {
+        var comps = URLComponents()
+        comps.scheme = "lambda"
+        comps.host = "share"
+        var qItems: [URLQueryItem] = []
+        if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            qItems.append(URLQueryItem(name: "text", value: String(text.prefix(4000))))
+        }
+        if let urlString, !urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            qItems.append(URLQueryItem(name: "url", value: String(urlString.prefix(1200))))
+        }
+        if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            qItems.append(URLQueryItem(name: "title", value: String(title.prefix(240))))
+        }
+        if autoSend {
+            qItems.append(URLQueryItem(name: "auto", value: "1"))
+        }
+        guard !qItems.isEmpty else { return nil }
+        comps.queryItems = qItems
+        return comps.url
     }
 }
