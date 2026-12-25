@@ -209,6 +209,24 @@ struct ModelManagerSheet: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .disabled(desk.running || (desk.activeChat?.messages.count ?? 0) < 4)
+
+                        Button {
+                            desk.unloadRunningLocalModels()
+                        } label: {
+                            Label("Free RAM", systemImage: "memorychip")
+                                .font(.system(size: 12))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(!desk.ollamaOnline)
+                        .help("Unload loaded Ollama models from RAM immediately")
+
+                        Button("Welcome Guide") {
+                            dismiss()
+                            desk.showOnboarding = true
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
                 }
 

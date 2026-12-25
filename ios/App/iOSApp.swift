@@ -79,9 +79,26 @@ struct IOSChatRootView: View {
                     store.attachImage(image)
                 }
             }
-            .fileImporter(isPresented: $showDocPicker, allowedContentTypes: [.pdf, .plainText, .commaSeparatedText, .json], allowsMultipleSelection: false) { result in
+            .fileImporter(isPresented: $showDocPicker, allowedContentTypes: [.pdf, .plainText, .commaSeparatedText, .json, .audio], allowsMultipleSelection: false) { result in
                 if case .success(let urls) = result, let first = urls.first {
                     store.attachDocumentURL(first)
+                }
+            }
+            .onAppear {
+                LambDaDeepLinkBridge.shared.onPromptReceived = { incoming, autoSend in
+                    store.prompt = incoming
+                    if autoSend && !store.running {
+                        sendOrRegenerate(regenerate: false)
+                    }
+                }
+                LambDaDeepLinkBridge.shared.flushQueued()
+            }
+            .onOpenURL { url in
+                if url.scheme?.lowercased() == "lambda",
+                   let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                   let q = comps.queryItems?.first(where: { $0.name == "q" || $0.name == "prompt" })?.value,
+                   !q.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    LambDaDeepLinkBridge.shared.deliver(prompt: q, autoSend: true)
                 }
             }
             .onChange(of: photoPickerItem) {
@@ -97,6 +114,7 @@ struct IOSChatRootView: View {
             .onChange(of: scenePhase) {
                 if scenePhase == .active {
                     store.refreshAppleOnDevice()
+                    store.autoSyncIfConnected()
                 }
             }
         }
@@ -481,6 +499,18 @@ struct IOSChatRootView: View {
                     .padding(.horizontal, 14)
             }
 
+            if store.transcribingAudio {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Transcribing voice memo privately on iPhone…")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 5)
+            }
+
             if voice.isLiveVoiceActive {
                 HStack(spacing: 8) {
                     Image(systemName: "waveform.circle.fill").foregroundStyle(.teal)
@@ -552,7 +582,7 @@ struct IOSChatRootView: View {
                     Button {
                         showDocPicker = true
                     } label: {
-                        Label("Attach PDF / Doc / CSV (Offline Search)", systemImage: "doc.text.magnifyingglass")
+                        Label("Attach PDF, CSV or Voice Memo", systemImage: "doc.text.magnifyingglass")
                     }
                     Divider()
                     Button {

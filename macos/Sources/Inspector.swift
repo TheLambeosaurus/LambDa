@@ -71,17 +71,20 @@ struct InspectorPane: View {
     var body: some View {
         let artifactCount = desk.currentChatArtifacts.count
         let activityCount = desk.currentChatAllToolActivities.count
+        let isEveryday = desk.settings.experienceMode == .everyday
         return VStack(spacing: 0) {
-            // Unified 44pt Codex Right-Pane Tab Strip — NEVER cuts off text at any width!
+            // Unified 44pt Codex Right-Pane Tab Strip — hides coding tabs in Everyday Mode for serene simplicity!
             HStack(spacing: 4) {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 3) {
                         tabButton(.browser, icon: "safari", badge: browserAttentionBadge, compact: false)
                         tabButton(.canvas, icon: "doc.richtext", badge: 0, compact: false)
                         tabButton(.output, icon: "doc.text", badge: artifactCount, compact: false)
-                        tabButton(.changes, icon: "plusminus", badge: desk.gitChanges.count, compact: false)
-                        tabButton(.files, icon: "folder", badge: desk.workspaceFiles.count, compact: false)
-                        tabButton(.terminal, icon: "terminal", badge: activityCount, compact: false)
+                        if !isEveryday {
+                            tabButton(.changes, icon: "plusminus", badge: desk.gitChanges.count, compact: false)
+                            tabButton(.files, icon: "folder", badge: desk.workspaceFiles.count, compact: false)
+                            tabButton(.terminal, icon: "terminal", badge: activityCount, compact: false)
+                        }
                         Spacer(minLength: 0)
                     }
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -89,9 +92,11 @@ struct InspectorPane: View {
                             tabButton(.browser, icon: "safari", badge: browserAttentionBadge, compact: true)
                             tabButton(.canvas, icon: "doc.richtext", badge: 0, compact: true)
                             tabButton(.output, icon: "doc.text", badge: artifactCount, compact: true)
-                            tabButton(.changes, icon: "plusminus", badge: desk.gitChanges.count, compact: true)
-                            tabButton(.files, icon: "folder", badge: desk.workspaceFiles.count, compact: true)
-                            tabButton(.terminal, icon: "terminal", badge: activityCount, compact: true)
+                            if !isEveryday {
+                                tabButton(.changes, icon: "plusminus", badge: desk.gitChanges.count, compact: true)
+                                tabButton(.files, icon: "folder", badge: desk.workspaceFiles.count, compact: true)
+                                tabButton(.terminal, icon: "terminal", badge: activityCount, compact: true)
+                            }
                         }
                     }
                 }

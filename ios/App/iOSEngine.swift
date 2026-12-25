@@ -27,6 +27,8 @@ import AudioToolbox
     @Published var searchQuery = ""
     @Published var memories: [MemoryItem] = []
     @Published var syncStatus = ""
+    @Published var autoSyncConnected = IOSSyncBridge.hasSavedSyncBookmark
+    @Published var transcribingAudio = false
 
     private var activeTask: Task<Void, Never>? = nil
 
@@ -113,6 +115,7 @@ import AudioToolbox
             if !settings.homeMacOllamaURL.isEmpty {
                 await refreshHomeMacModels()
             }
+            autoSyncIfConnected()
         }
     }
 
@@ -184,6 +187,31 @@ import AudioToolbox
     }
 
     func attachDocumentURL(_ url: URL) {
+        if IOSAudioTranscriber.isAudioFile(url) {
+            guard !transcribingAudio else { return }
+            transcribingAudio = true
+            errorMessage = ""
+            let name = url.lastPathComponent
+            Task {
+                defer { transcribingAudio = false }
+                let res = await IOSAudioTranscriber.transcribe(url: url)
+                switch res {
+                case .success(let transcript):
+                    let indexed = DocumentRAG.indexPlainText(transcript, sourceName: "\(name) (Transcript).txt")
+                    var docs = chats[currentIndex].ragDocuments ?? []
+                    docs.removeAll { $0.name == indexed.name }
+                    docs.append(indexed)
+                    chats[currentIndex].ragDocuments = docs
+                    saveChats()
+                    if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        prompt = "Summarize this voice recording with key takeaways and a short checklist."
+                    }
+                case .failure(let err):
+                    errorMessage = err.localizedDescription
+                }
+            }
+            return
+        }
         if let indexed = IOSDocumentImporter.importDocument(from: url) {
             var docs = chats[currentIndex].ragDocuments ?? []
             docs.removeAll { $0.name == indexed.name }
@@ -200,7 +228,11 @@ import AudioToolbox
         saveChats()
     }
 
-    func syncWithMacFile(_ url: URL) {
+    func syncWithMacFile(_ url: URL, persistBookmark: Bool = true) {
+        if persistBookmark {
+            IOSSyncBridge.saveSyncBookmark(for: url)
+            autoSyncConnected = IOSSyncBridge.hasSavedSyncBookmark
+        }
         do {
             let merged = try IOSSyncBridge.syncWithFileURL(url, localChats: chats, localMemories: memories)
             chats = merged.chats
@@ -211,10 +243,21 @@ import AudioToolbox
             saveChats()
             IOSStorage.saveMemories(memories)
             let stamp = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short)
-            syncStatus = merged.importedCount > 0 ? "Synced \(merged.importedCount) update(s) · \(stamp)" : "Up to date · \(stamp)"
+            syncStatus = merged.importedCount > 0 ? "Auto-synced \(merged.importedCount) update(s) · \(stamp)" : "Synced · \(stamp)"
         } catch {
             syncStatus = "Sync failed: \(error.localizedDescription)"
         }
+    }
+
+    func autoSyncIfConnected() {
+        guard let url = IOSSyncBridge.resolveSavedSyncURL() else { return }
+        syncWithMacFile(url, persistBookmark: false)
+    }
+
+    func disconnectAutoSync() {
+        IOSSyncBridge.clearSyncBookmark()
+        autoSyncConnected = false
+        syncStatus = "Auto-sync disconnected."
     }
 
     // MARK: - Provider & Home Mac Discovery
@@ -450,6 +493,7 @@ import AudioToolbox
                         chats[targetIdx].messages.append(reply)
                         chats[targetIdx].updatedAt = Date()
                         saveChats()
+                        autoSyncIfConnected()
                         if !Task.isCancelled && settings.playBellSound {
                             AudioServicesPlaySystemSound(1057)
                             UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -483,7 +527,20 @@ import AudioToolbox
                 }
 
                 var effectiveHistory = history
-                // Offline BM25 RAG retrieval over any long PDFs/CSVs attached to this chat
+                // On-Device Apple Calendar & Reminders Helper (100% local on iPhone!)
+                if imageBase64 == nil {
+                    let calRes = await IOSEventKitHelper.handleLocalScheduleHelper(for: finalText)
+                    if let direct = calRes.directReply {
+                        draft = direct
+                        return
+                    }
+                    if let calCtx = calRes.contextBlock, var last = effectiveHistory.last {
+                        last.content += "\n\n" + calCtx
+                        effectiveHistory[effectiveHistory.count - 1] = last
+                    }
+                }
+
+                // Offline BM25 + Semantic RAG retrieval over any long PDFs/CSVs/Voice Memos attached to this chat
                 if !chatRAGDocs.isEmpty, var last = effectiveHistory.last {
                     let hits = DocumentRAG.search(query: finalText, in: chatRAGDocs, topK: 5, maxTotalChars: model.provider == .appleOnDevice ? 2200 : 5800)
                     let block = DocumentRAG.formatContextBlock(hits: hits)

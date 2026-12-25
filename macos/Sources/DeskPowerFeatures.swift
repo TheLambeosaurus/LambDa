@@ -228,20 +228,69 @@ extension Desk {
 
     func openInWritingCanvas(title: String, markdown: String) {
         canvasTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Draft" : title
+        pushCanvasHistorySnapshot()
         canvasContent = markdown
+        canvasPendingDiff = nil
         inspectorTab = .canvas
         settings.showRightPane = true
     }
 
-    func rewriteCanvas(instruction: String) {
+    func pushCanvasHistorySnapshot() {
+        let cur = canvasContent
+        if canvasUndoStack.last != cur && !cur.isEmpty {
+            canvasUndoStack.append(cur)
+            if canvasUndoStack.count > 25 { canvasUndoStack.removeFirst() }
+            canvasRedoStack.removeAll()
+        }
+    }
+
+    func undoCanvasEdit() {
+        guard let prev = canvasUndoStack.popLast() else { return }
+        canvasRedoStack.append(canvasContent)
+        canvasContent = prev
+        canvasPendingDiff = nil
+    }
+
+    func redoCanvasEdit() {
+        guard let next = canvasRedoStack.popLast() else { return }
+        canvasUndoStack.append(canvasContent)
+        canvasContent = next
+        canvasPendingDiff = nil
+    }
+
+    func acceptCanvasPendingDiff() {
+        guard let diff = canvasPendingDiff else { return }
+        pushCanvasHistorySnapshot()
+        if let r = diff.range, let swiftRange = Range(r, in: canvasContent) {
+            canvasContent.replaceSubrange(swiftRange, with: diff.proposed)
+        } else {
+            canvasContent = diff.proposed
+        }
+        canvasPendingDiff = nil
+    }
+
+    func rejectCanvasPendingDiff() {
+        canvasPendingDiff = nil
+    }
+
+    func rewriteCanvas(instruction: String, selectedRange: NSRange? = nil) {
         guard !canvasRewriting else { return }
-        let original = canvasContent.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !original.isEmpty else { return }
+        let full = canvasContent
+        let targetText: String
+        let effectiveRange: NSRange?
+        if let r = selectedRange, r.length > 0, let sr = Range(r, in: full) {
+            targetText = String(full[sr])
+            effectiveRange = r
+        } else {
+            targetText = full.trimmingCharacters(in: .whitespacesAndNewlines)
+            effectiveRange = nil
+        }
+        guard !targetText.isEmpty else { return }
         canvasRewriting = true
         let modelTag = isUsingSmartAuto
             ? (SmartModelRouter.chooseModel(
                 prompt: instruction, hasImages: false, hasWorkspace: false,
-                estimatedPromptTokens: ContextBudget.estimateTokens(original),
+                estimatedPromptTokens: ContextBudget.estimateTokens(targetText),
                 prefersCodeMode: false, allowCloudFallback: true, candidates: buildRoutingCandidates()
             )?.modelID ?? settings.selectedModel)
             : settings.selectedModel
@@ -251,9 +300,10 @@ extension Desk {
         let apiKey = cloudSel.flatMap { providerKeys[$0.provider] } ?? ""
         let baseURL = settings.ollamaBaseURL
         let caps = activeModelCapabilities
+        let scopeNote = effectiveRange != nil ? "the highlighted excerpt" : "the document"
         let msgs: [[String: Any]] = [
-            ["role": "system", "content": "You are an expert editor. Rewrite the user's document according to their exact instruction. Return ONLY the revised Markdown document with zero preamble or commentary."],
-            ["role": "user", "content": "Instruction: \(instruction)\n\nDocument:\n\(original)"]
+            ["role": "system", "content": "You are an expert editor. Rewrite \(scopeNote) according to the instruction. Return ONLY the revised text with zero preamble or explanation."],
+            ["role": "user", "content": "Instruction: \(instruction)\n\nText:\n\(targetText)"]
         ]
 
         Task {
@@ -269,11 +319,83 @@ extension Desk {
                 }
                 let updated = res.content.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !updated.isEmpty {
-                    canvasContent = updated
+                    canvasPendingDiff = (original: targetText, proposed: updated, range: effectiveRange)
                 }
             } catch {
                 problem = "Canvas edit failed: \(error.localizedDescription)"
             }
+        }
+    }
+
+    // MARK: - LambDa 6.0 Ecosystem Actions: Screen Snip, Audio Memo Transcription, RAM Unload & Everyday Mode
+
+    func toggleExperienceMode() {
+        if settings.experienceMode == .everyday {
+            settings.experienceMode = .code
+        } else {
+            settings.experienceMode = .everyday
+            compareMode = false
+            if inspectorTab == .changes || inspectorTab == .files || inspectorTab == .terminal {
+                inspectorTab = .browser
+            }
+        }
+    }
+
+    func captureScreenSnipToChat() {
+        Task {
+            if let png = await ScreenSnipHelper.captureInteractiveRegionPNG() {
+                let stamp = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium).replacingOccurrences(of: ":", with: "-")
+                attachScreenshotData(png, name: "Screen Snip \(stamp).png")
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        }
+    }
+
+    func transcribeAudioAttachment(_ url: URL) {
+        guard !transcribingAudio else { return }
+        transcribingAudio = true
+        problem = ""
+        let filename = url.lastPathComponent
+        Task {
+            defer { transcribingAudio = false }
+            let res = await AudioMemoTranscriber.transcribe(url: url)
+            switch res {
+            case .success(let transcript):
+                if transcript.utf8.count >= maxSingleFileBytes {
+                    let doc = DocumentRAG.indexPlainText(transcript, sourceName: "\(filename) (Transcript).txt", sourcePath: url.path)
+                    if !chats.isEmpty {
+                        var list = chats[index].ragDocuments ?? []
+                        list.removeAll { $0.name == doc.name }
+                        list.append(doc)
+                        chats[index].ragDocuments = list
+                        save()
+                    }
+                } else {
+                    attachments.append(FileInput(name: "\(filename) (Transcript).txt", text: transcript))
+                }
+                if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    prompt = "Summarize this voice recording with clear key takeaways and an action checklist."
+                }
+            case .failure(let err):
+                problem = err.localizedDescription
+            }
+        }
+    }
+
+    func unloadRunningLocalModels() {
+        let baseURL = settings.ollamaBaseURL
+        let names = runningModels.isEmpty ? installedModels.prefix(3).map(\.name) : runningModels.map(\.name)
+        guard !names.isEmpty else {
+            ramStatusNotice = "No local models loaded in RAM."
+            return
+        }
+        ramStatusNotice = "Unloading local models…"
+        Task {
+            let count = await OllamaRAMHelper.unloadModels(names, baseURL: baseURL)
+            runningModels = await OllamaClient.listRunning(baseURL: baseURL)
+            ramStatusNotice = count > 0 ? "Freed RAM (\(count) model\(count == 1 ? "" : "s") unloaded)" : "No models were active in RAM."
+            try? await Task.sleep(for: .seconds(4))
+            ramStatusNotice = ""
         }
     }
 

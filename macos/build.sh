@@ -11,6 +11,8 @@ SOURCES=(
   ../Shared/LambDaCore/Sources/LambDaCore/SharedVisualCore.swift
   Sources/StorageAndLogs.swift
   Sources/PowerTools.swift
+  Sources/AppleEcosystemTools.swift
+  Sources/CommandAndOnboarding.swift
   Sources/WritingCanvas.swift
   Sources/DeskPowerFeatures.swift
   Sources/Chat.swift Sources/Models.swift Sources/CloudProviders.swift
@@ -48,14 +50,16 @@ cat >"$APP_PATH/Contents/Info.plist" <<'EOF'
 <key>CFBundleExecutable</key><string>LambDa</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>LambDa.icns</string>
-<key>CFBundleVersion</key><string>24</string>
-<key>CFBundleShortVersionString</key><string>5.0</string>
+<key>CFBundleVersion</key><string>25</string>
+<key>CFBundleShortVersionString</key><string>6.0</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>LambDa uses your microphone for optional on-device push-to-talk voice dictation.</string>
-<key>NSSpeechRecognitionUsageDescription</key><string>LambDa uses Apple on-device speech recognition to transcribe voice prompts privately on your Mac.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>LambDa uses Apple on-device speech recognition to transcribe voice prompts and voice memos privately on your Mac.</string>
+<key>NSCalendarsFullAccessUsageDescription</key><string>LambDa optionally reads upcoming events and schedules new events in Apple Calendar only when you ask and approve.</string>
+<key>NSRemindersFullAccessUsageDescription</key><string>LambDa optionally reads and adds Apple Reminders only when you ask and approve.</string>
 <key>NSLocalNetworkUsageDescription</key><string>LambDa optionally advertises your local Ollama server over home Wi-Fi so LambDa on your iPhone can discover it in one tap.</string>
 <key>NSBonjourServices</key><array><string>_lambda-ollama._tcp</string><string>_ollama._tcp</string></array>
 </dict></plist>
@@ -67,4 +71,4 @@ else
   codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_PATH"
 fi
 
-echo "Built Universal $APP_PATH (5.0 build 24, macOS 14.0+, arm64 + x86_64)"
+echo "Built Universal $APP_PATH (6.0 build 25, macOS 14.0+, arm64 + x86_64)"

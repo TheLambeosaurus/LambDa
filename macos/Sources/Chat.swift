@@ -130,6 +130,19 @@ struct Main: View {
         .sheet(isPresented: $d.showKnowledgeSheet) {
             KnowledgeManagerSheet(desk: d, tab: d.knowledgeSheetTab)
         }
+        .sheet(isPresented: $d.showOnboarding) {
+            OnboardingWizardSheet(desk: d)
+        }
+        .sheet(isPresented: $d.showCommandPalette) {
+            CommandPaletteSheet(desk: d, onTriggerLiveVoice: {
+                voice.stop()
+                speaker.stop()
+                liveVoice.toggle { spoken in
+                    d.prompt = spoken
+                    d.send()
+                }
+            })
+        }
         .onChange(of: d.draft) {
             if liveVoice.isActive {
                 liveVoice.consumeStreamingDraft(d.draft)
@@ -328,16 +341,18 @@ struct Main: View {
                             .buttonStyle(.plain)
 
                             if let wsPath = group.workspacePath {
-                                Button {
-                                    d.startIsolatedWorktreeThread(from: wsPath)
-                                } label: {
-                                    Image(systemName: "arrow.triangle.branch")
-                                        .font(.system(size: 9.5, weight: .semibold))
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 18, height: 18)
+                                if !isEverydayMode {
+                                    Button {
+                                        d.startIsolatedWorktreeThread(from: wsPath)
+                                    } label: {
+                                        Image(systemName: "arrow.triangle.branch")
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 18, height: 18)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("New isolated git worktree thread in \(group.title)")
                                 }
-                                .buttonStyle(.plain)
-                                .help("New isolated git worktree thread in \(group.title)")
 
                                 Button {
                                     d.startInWorkspace(path: wsPath)
@@ -449,13 +464,27 @@ struct Main: View {
             .keyboardShortcut(",")
             .help("Settings, Local & Free Online Models, and MCP Tools (⌘,)")
 
-            // Keep ⌘M shortcut wired directly to Local Models tab
+            // Keep ⌘M shortcut wired directly to Local Models tab, ⌘K to Command Palette, ⌘⇧L to Screen Snip
             Button("") {
                 d.modelManagerTab = .offline
                 d.showModelManager = true
                 Task { await d.refreshModels() }
             }
             .keyboardShortcut("m")
+            .frame(width: 0, height: 0)
+            .opacity(0)
+
+            Button("") {
+                d.showCommandPalette.toggle()
+            }
+            .keyboardShortcut("k")
+            .frame(width: 0, height: 0)
+            .opacity(0)
+
+            Button("") {
+                d.captureScreenSnipToChat()
+            }
+            .keyboardShortcut("l", modifiers: [.command, .shift])
             .frame(width: 0, height: 0)
             .opacity(0)
         }
@@ -1329,6 +1358,11 @@ struct Main: View {
 
                 Menu {
                     Button {
+                        AppleMailHandoff.openDraftInMail(subject: d.activeChat?.title ?? "Draft from LambDa", bodyMarkdown: msg.content)
+                    } label: {
+                        Label("Open Draft in Apple Mail", systemImage: "envelope")
+                    }
+                    Button {
                         DocumentExportHelper.copyRichText(title: d.activeChat?.title ?? "LambDa", markdown: msg.content)
                     } label: {
                         Label("Copy Rich Text (for Mail & Notes)", systemImage: "doc.on.clipboard")
@@ -1385,7 +1419,9 @@ struct Main: View {
                 ThinkingDisclosureView(thinking: d.liveThinking, isLive: d.draft.isEmpty)
             }
 
-            if !d.liveTools.isEmpty {
+            if d.liveTools.count >= 2 {
+                LiveTaskChecklistCard(tools: d.liveTools)
+            } else if !d.liveTools.isEmpty {
                 VStack(alignment: .leading, spacing: 5) {
                     ForEach(d.liveTools) { tool in
                         inlineToolPill(tool)
@@ -1686,6 +1722,28 @@ struct Main: View {
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.blue.opacity(0.28), lineWidth: 1))
             }
 
+            if d.transcribingAudio {
+                HStack(spacing: 7) {
+                    CalmSpinner(size: 11)
+                    Text("Transcribing voice memo privately on your Mac…")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(CodexTheme.cardBg, in: RoundedRectangle(cornerRadius: 9))
+            }
+
+            if !d.ramStatusNotice.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "memorychip").font(.caption).foregroundStyle(.green)
+                    Text(d.ramStatusNotice).font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 8)
+            }
+
             if !voice.statusMessage.isEmpty && !voice.isListening {
                 HStack(spacing: 6) {
                     Image(systemName: "mic.slash").foregroundStyle(.orange).font(.caption)
@@ -1870,7 +1928,12 @@ struct Main: View {
                 HStack(spacing: 6) {
                     Menu {
                         Button { d.attach() } label: {
-                            Label("Attach File or Photo…", systemImage: "paperclip")
+                            Label("Attach File, Photo, PDF or Voice Memo…", systemImage: "paperclip")
+                        }
+                        Button {
+                            d.captureScreenSnipToChat()
+                        } label: {
+                            Label("Capture Screen Area (⌘⇧L)", systemImage: "camera.viewfinder")
                         }
                         Button {
                             if !d.pasteImageFromClipboard() {
@@ -1878,6 +1941,11 @@ struct Main: View {
                             }
                         } label: {
                             Label("Paste Image from Clipboard", systemImage: "photo.on.rectangle")
+                        }
+                        Button {
+                            d.showCommandPalette = true
+                        } label: {
+                            Label("Command Palette… (⌘K)", systemImage: "command")
                         }
                         Button { d.selectWorkspaceFolder() } label: {
                             Label(d.activeWorkspaceURL == nil ? "Open Project Folder…" : "Change Project Folder…", systemImage: "folder.badge.plus")

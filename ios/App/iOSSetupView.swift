@@ -114,18 +114,38 @@ struct IOSSetupView: View {
                 }
 
                 Section {
-                    Button {
-                        showSyncPicker = true
-                    } label: {
-                        Label("Sync Chats & Memories with Mac (iCloud Drive)", systemImage: "icloud.and.arrow.up")
+                    if store.autoSyncConnected {
+                        HStack {
+                            Label("Auto-Sync Connected", systemImage: "checkmark.icloud.fill")
+                                .foregroundStyle(.green)
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Button("Sync Now") {
+                                store.autoSyncIfConnected()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        Button("Change Sync File") { showSyncPicker = true }
+                            .font(.caption)
+                        Button("Disconnect Auto-Sync", role: .destructive) {
+                            store.disconnectAutoSync()
+                        }
+                        .font(.caption)
+                    } else {
+                        Button {
+                            showSyncPicker = true
+                        } label: {
+                            Label("Connect iCloud Sync File Once (Auto-Sync)", systemImage: "icloud.and.arrow.up")
+                        }
                     }
                     if !store.syncStatus.isEmpty {
                         Text(store.syncStatus).font(.caption).foregroundStyle(.secondary)
                     }
                 } header: {
-                    Text("Mac ↔ iPhone Private Sync")
+                    Text("Mac ↔ iPhone Automatic Sync")
                 } footer: {
-                    Text("Pick iCloud Drive → LambDa → lambda-sync-v1.json to merge your Mac and iPhone threads & memories privately in your own Apple account.")
+                    Text("Pick iCloud Drive → LambDa → lambda-sync-v1.json once. LambDa saves a secure bookmark and syncs automatically on launch and after each message.")
                 }
 
                 Section {

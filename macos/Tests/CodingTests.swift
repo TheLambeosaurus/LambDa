@@ -1234,6 +1234,84 @@ import AppKit
             "LambDaICloudSync merges Mac & iPhone chats and memories conflict-free without overwriting either side"
         )
 
+        // 22. LambDa 6.0 Ecosystem, Hybrid Semantic RAG, Canvas Selection Diff & Everyday Mode Polish
+        // 22a. Apple Calendar & Reminders tool schemas, validation & flexible date parsing
+        let calValid = ToolCallValidator.validate(
+            name: "calendar_create_event",
+            arguments: ["title": "Dentist", "start_iso": "2026-12-26 14:30", "duration_minutes": 45],
+            parseError: nil,
+            schemas: AppleCalendarRemindersTools.toolSchemas
+        )
+        let remValid = ToolCallValidator.validate(
+            name: "reminders_add",
+            arguments: ["title": "Buy milk and eggs", "list_name": "Groceries"],
+            parseError: nil,
+            schemas: AppleCalendarRemindersTools.toolSchemas
+        )
+        let parsedLocalDate = AppleCalendarRemindersTools.parseFlexibleDate("2026-12-26 14:30")
+        let parsedISODate = AppleCalendarRemindersTools.parseFlexibleDate("2026-12-26T22:30:00Z")
+        check(
+            AppleCalendarRemindersTools.toolSchemas.count == 4
+                && AppleCalendarRemindersTools.writeToolNames == ["calendar_create_event", "reminders_add"]
+                && calValid.isValid && remValid.isValid
+                && parsedLocalDate != nil && parsedISODate != nil,
+            "AppleCalendarRemindersTools exposes 4 validated EventKit tools with approval-gated writes and flexible date parsing"
+        )
+
+        // 22b. Audio Voice Memo extension detection
+        check(
+            AudioMemoTranscriber.isAudioFile(URL(fileURLWithPath: "/tmp/memo.m4a"))
+                && AudioMemoTranscriber.isAudioFile(URL(fileURLWithPath: "/tmp/meeting.wav"))
+                && !AudioMemoTranscriber.isAudioFile(URL(fileURLWithPath: "/tmp/doc.pdf")),
+            "AudioMemoTranscriber accurately identifies supported voice memo & audio formats"
+        )
+
+        // 22c. Writing Canvas selection-only rewrite Accept/Reject diff & Undo/Redo version history
+        let canvasDesk = Desk()
+        canvasDesk.canvasContent = "Dear Mom,\n\nI am writing to inform you that dinner is at 6.\n\nLove, Trenton"
+        let oldPhrase = "I am writing to inform you that dinner is at 6."
+        let range = (canvasDesk.canvasContent as NSString).range(of: oldPhrase)
+        canvasDesk.canvasPendingDiff = (original: oldPhrase, proposed: "Just a quick note — dinner is ready at 6!", range: range)
+        canvasDesk.acceptCanvasPendingDiff()
+        let afterAccept = canvasDesk.canvasContent
+        canvasDesk.undoCanvasEdit()
+        let afterUndo = canvasDesk.canvasContent
+        canvasDesk.redoCanvasEdit()
+        let afterRedo = canvasDesk.canvasContent
+        check(
+            afterAccept.contains("Dear Mom,") && afterAccept.contains("Just a quick note — dinner is ready at 6!") && afterAccept.contains("Love, Trenton")
+                && afterUndo.contains(oldPhrase)
+                && afterRedo == afterAccept
+                && canvasDesk.canvasPendingDiff == nil,
+            "Writing Canvas applies surgical selection-only Accept/Reject diffs with full Undo/Redo version history"
+        )
+
+        // 22d. Everyday Mode workbench cleanup & backward-compatible onboarding decode
+        canvasDesk.settings.experienceMode = .code
+        canvasDesk.inspectorTab = .changes
+        canvasDesk.compareMode = true
+        canvasDesk.toggleExperienceMode()
+        let upgradedV6Settings = try JSONDecoder().decode(AppSettings.self, from: Data("{\"selectedModel\":\"gemma4:12b\"}".utf8))
+        let freshSettings = AppSettings()
+        check(
+            canvasDesk.settings.experienceMode == .everyday
+                && canvasDesk.inspectorTab == .browser
+                && !canvasDesk.compareMode
+                && upgradedV6Settings.hasCompletedOnboarding == true
+                && freshSettings.hasCompletedOnboarding == false,
+            "Everyday Mode hides coding tabs cleanly and onboarding shows for fresh installs without interrupting upgrades"
+        )
+
+        // 22e. Hybrid Semantic + BM25 RAG conceptual zero-word-overlap recall on macOS
+        let semPages: [(page: Int?, text: String)] = [
+            (1, "Monthly water billing and municipal sanitation schedules."),
+            (2, "Domestic canine companions and household pets are permitted with a small deposit."),
+            (3, "Garage gate transmitters and guest vehicle parking permits.")
+        ]
+        let semDoc = IndexedDocument(name: "Lease.pdf", pageCount: 3, totalChars: 240, chunks: DocumentRAG.chunkPages(semPages, sourceName: "Lease.pdf"))
+        let semHits = DocumentRAG.search(query: "Can I bring my dog?", in: [semDoc], topK: 2)
+        check(semHits.first?.chunk.pageNumber == 2, "Hybrid Semantic + BM25 RAG finds conceptual pet/dog clause with zero exact word overlap")
+
         print("CodingQA Total", count, "failures", errors)
         if errors > 0 { exit(1) }
     }

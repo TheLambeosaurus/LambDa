@@ -169,19 +169,86 @@ enum DocumentExportHelper {
     }
 }
 
-// MARK: - 2. Side-by-Side Collaborative Writing Canvas View (Right Workbench Tab)
+// MARK: - Selectable NSTextView for Writing Canvas (Tracks Highlighted Paragraph Selection for Surgical AI Rewrite!)
+
+struct CanvasSelectableTextView: NSViewRepresentable {
+    @Binding var text: String
+    @Binding var selectedRange: NSRange
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .noBorder
+        scroll.drawsBackground = false
+
+        let tv = NSTextView(frame: .zero)
+        tv.isEditable = true
+        tv.isSelectable = true
+        tv.allowsUndo = true
+        tv.isRichText = false
+        tv.font = NSFont.systemFont(ofSize: 13.5)
+        tv.textContainerInset = NSSize(width: 10, height: 12)
+        tv.drawsBackground = false
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.autoresizingMask = [.width]
+        tv.textContainer?.widthTracksTextView = true
+        tv.delegate = context.coordinator
+        tv.string = text
+        scroll.documentView = tv
+        context.coordinator.textView = tv
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let tv = context.coordinator.textView else { return }
+        if tv.string != text {
+            let oldRange = tv.selectedRange()
+            tv.string = text
+            let safeLoc = min(oldRange.location, (text as NSString).length)
+            tv.setSelectedRange(NSRange(location: safeLoc, length: 0))
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: CanvasSelectableTextView
+        weak var textView: NSTextView?
+
+        init(_ parent: CanvasSelectableTextView) { self.parent = parent }
+
+        func textDidChange(_ notification: Notification) {
+            guard let tv = textView else { return }
+            parent.text = tv.string
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let tv = textView else { return }
+            let r = tv.selectedRange()
+            DispatchQueue.main.async {
+                self.parent.selectedRange = r
+            }
+        }
+    }
+}
+
+// MARK: - 2. Side-by-Side Collaborative Writing Canvas View (Selection Rewrite + Inline Diff + Version History + Mail)
 
 struct WritingCanvasView: View {
     @ObservedObject var desk: Desk
     @State private var previewMode = false
     @State private var customRewrite = ""
+    @State private var selectedRange = NSRange(location: 0, length: 0)
     @State private var copiedRich = false
     @State private var exportingPDF = false
 
+    private var hasSelection: Bool { selectedRange.length > 0 }
+
     var body: some View {
         VStack(spacing: 0) {
-            // Top Canvas Toolbar
-            HStack(spacing: 8) {
+            // Top Canvas Toolbar (Title + Undo/Redo Version History + Edit/Preview)
+            HStack(spacing: 6) {
                 Image(systemName: "doc.richtext")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -189,12 +256,29 @@ struct WritingCanvasView: View {
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5, weight: .semibold))
                 Spacer()
+
+                Button { desk.undoCanvasEdit() } label: {
+                    Image(systemName: "arrow.uturn.backward").font(.system(size: 11))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(desk.canvasUndoStack.isEmpty ? .tertiary : .secondary)
+                .disabled(desk.canvasUndoStack.isEmpty)
+                .help("Undo previous AI version")
+
+                Button { desk.redoCanvasEdit() } label: {
+                    Image(systemName: "arrow.uturn.forward").font(.system(size: 11))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(desk.canvasRedoStack.isEmpty ? .tertiary : .secondary)
+                .disabled(desk.canvasRedoStack.isEmpty)
+                .help("Redo version")
+
                 Picker("", selection: $previewMode) {
                     Text("Edit").tag(false)
                     Text("Preview").tag(true)
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 112)
+                .frame(width: 110)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -202,9 +286,14 @@ struct WritingCanvasView: View {
 
             Divider().opacity(0.6)
 
-            // Quick AI Polish Bar (Rewrite whole document or custom instruction)
+            // Quick AI Polish Bar (Applies to Highlighted Selection or Whole Draft!)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
+                    if hasSelection {
+                        Text("Selection (\(selectedRange.length)ch):")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.blue)
+                    }
                     polishPill("Warmer", icon: "heart", instruction: "Rewrite this to sound warmer, kinder, and more natural while preserving all facts.")
                     polishPill("Shorter", icon: "arrow.down.right.and.arrow.up.left", instruction: "Tighten and shorten this by ~35% while keeping every key point clear.")
                     polishPill("Fix Grammar", icon: "checkmark.circle", instruction: "Fix any spelling, grammar, or clarity issues with minimal tone changes.")
@@ -216,6 +305,44 @@ struct WritingCanvasView: View {
             }
             .background(CodexTheme.subtleHover)
 
+            // Inline Green/Red Accept/Reject Diff Review Banner when AI Proposes a Canvas Rewrite
+            if let pending = desk.canvasPendingDiff {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Image(systemName: "wand.and.stars").foregroundStyle(.blue).font(.caption)
+                        Text(pending.range != nil ? "Proposed Selection Rewrite" : "Proposed Document Rewrite")
+                            .font(.system(size: 12, weight: .semibold))
+                        Spacer()
+                        Button("Accept") { desk.acceptCanvasPendingDiff() }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.green)
+                            .controlSize(.mini)
+                        Button("Reject", role: .destructive) { desk.rejectCanvasPendingDiff() }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                    }
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(verbatim: pending.original)
+                                .font(.system(size: 11.5))
+                                .padding(7)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
+                                .strikethrough()
+                            Text(verbatim: pending.proposed)
+                                .font(.system(size: 11.5))
+                                .padding(7)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                        }
+                    }
+                    .frame(maxHeight: 170)
+                }
+                .padding(10)
+                .background(CodexTheme.cardBg)
+                .overlay(Rectangle().frame(height: 1).foregroundStyle(Color.blue.opacity(0.35)), alignment: .bottom)
+            }
+
             Divider().opacity(0.5)
 
             // Editor or Formatted Preview
@@ -226,7 +353,7 @@ struct WritingCanvasView: View {
                         .foregroundStyle(.secondary)
                     Text("Writing Canvas")
                         .font(.system(size: 15, weight: .semibold))
-                    Text("Click “Canvas” on any LambDa reply — or start typing here — to edit emails, letters, recipes, or docs side-by-side, polish with AI, copy rich text for Mail/Notes, or export PDF.")
+                    Text("Click “Canvas” on any LambDa reply — or start typing here — to highlight any paragraph, polish with inline Accept/Reject diffs, open in Apple Mail, or export PDF.")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -246,28 +373,29 @@ struct WritingCanvasView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } else {
-                TextEditor(text: $desk.canvasContent)
-                    .font(.system(size: 13.5))
-                    .lineSpacing(4)
-                    .scrollContentBackground(.hidden)
-                    .padding(12)
+                CanvasSelectableTextView(text: $desk.canvasContent, selectedRange: $selectedRange)
                     .background(CodexTheme.canvasBg)
             }
 
             Divider().opacity(0.6)
 
-            // Custom Rewrite Input + Export/Print Footer
+            // Custom Rewrite Input + Export/Mail/Print Footer
             VStack(spacing: 7) {
                 HStack(spacing: 6) {
-                    TextField("Ask LambDa to edit this draft (e.g. “add a friendly closing”)…", text: $customRewrite)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                        .background(CodexTheme.cardBg, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(CodexTheme.border, lineWidth: 1))
-                        .disabled(desk.canvasRewriting || desk.canvasContent.isEmpty)
-                        .onSubmit { runCustomRewrite() }
+                    TextField(
+                        hasSelection
+                            ? "Rewrite highlighted selection (e.g. “make friendlier”)…"
+                            : "Ask LambDa to edit this draft (e.g. “add a friendly closing”)…",
+                        text: $customRewrite
+                    )
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(CodexTheme.cardBg, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(hasSelection ? Color.blue.opacity(0.55) : CodexTheme.border, lineWidth: 1))
+                    .disabled(desk.canvasRewriting || desk.canvasContent.isEmpty)
+                    .onSubmit { runCustomRewrite() }
 
                     Button {
                         runCustomRewrite()
@@ -283,10 +411,10 @@ struct WritingCanvasView: View {
                     .tint(.blue)
                     .controlSize(.small)
                     .disabled(desk.canvasRewriting || customRewrite.trimmingCharacters(in: .whitespaces).isEmpty || desk.canvasContent.isEmpty)
-                    .help("Apply AI edit directly to the canvas")
+                    .help("Propose AI edit with Accept/Reject diff")
                 }
 
-                HStack(spacing: 8) {
+                HStack(spacing: 7) {
                     let words = desk.canvasContent.split(whereSeparator: \.isWhitespace).count
                     Text("\(words) words")
                         .font(.system(size: 10.5, design: .monospaced))
@@ -294,11 +422,22 @@ struct WritingCanvasView: View {
                     Spacer()
 
                     Button {
+                        AppleMailHandoff.openDraftInMail(subject: desk.canvasTitle, bodyMarkdown: desk.canvasContent)
+                    } label: {
+                        Label("Mail", systemImage: "envelope")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(desk.canvasContent.isEmpty)
+                    .help("Open draft in Apple Mail")
+
+                    Button {
                         DocumentExportHelper.copyRichText(title: desk.canvasTitle, markdown: desk.canvasContent)
                         copiedRich = true
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copiedRich = false }
                     } label: {
-                        Label(copiedRich ? "Copied Rich Text" : "Copy Rich Text", systemImage: copiedRich ? "checkmark" : "doc.on.doc")
+                        Label(copiedRich ? "Copied" : "Rich Copy", systemImage: copiedRich ? "checkmark" : "doc.on.doc")
                             .font(.system(size: 11, weight: .medium))
                     }
                     .buttonStyle(.bordered)
@@ -338,7 +477,7 @@ struct WritingCanvasView: View {
 
     private func polishPill(_ label: String, icon: String, instruction: String) -> some View {
         Button {
-            desk.rewriteCanvas(instruction: instruction)
+            desk.rewriteCanvas(instruction: instruction, selectedRange: hasSelection ? selectedRange : nil)
         } label: {
             Label(label, systemImage: icon)
                 .font(.system(size: 11, weight: .medium))
@@ -355,7 +494,7 @@ struct WritingCanvasView: View {
         let q = customRewrite.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
         customRewrite = ""
-        desk.rewriteCanvas(instruction: q)
+        desk.rewriteCanvas(instruction: q, selectedRange: hasSelection ? selectedRange : nil)
     }
 }
 

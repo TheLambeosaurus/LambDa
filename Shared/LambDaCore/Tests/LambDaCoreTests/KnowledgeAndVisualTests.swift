@@ -21,6 +21,20 @@ final class KnowledgeAndVisualTests: XCTestCase {
         XCTAssertEqual(hits[0].chunk.citationLabel, "AutoPolicy.pdf, p. 27")
     }
 
+    func testDocumentRAGHybridSemanticFindsConceptualMatchWithZeroWordOverlap() {
+        let pages: [(page: Int?, text: String)] = [
+            (1, "Monthly utility payment schedule, water billing, and trash collection guidelines."),
+            (2, "Parking permits, garage gate transmitters, and guest vehicle registration rules."),
+            (3, "Domestic canine companions and feline animals are warmly welcomed on the premises with a small refundable deposit."),
+            (4, "Kitchen appliance maintenance, refrigerator filters, and dishwasher warranty contacts.")
+        ]
+        let doc = IndexedDocument(name: "Lease.pdf", pageCount: 4, totalChars: 420, chunks: DocumentRAG.chunkPages(pages, sourceName: "Lease.pdf"))
+        // Zero exact shared keywords ("dog" vs "canine companions") — tests Apple NaturalLanguage semantic embedding fusion!
+        let hits = DocumentRAG.search(query: "Can I bring my pet dog?", in: [doc], topK: 2)
+        XCTAssertFalse(hits.isEmpty)
+        XCTAssertEqual(hits[0].chunk.pageNumber, 3)
+    }
+
     func testDocumentRAGChunkCSVPreservesHeadersInEveryChunk() {
         var rows = ["Date,Category,Amount,Merchant"]
         for i in 1...60 {

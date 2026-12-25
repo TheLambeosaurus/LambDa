@@ -17,9 +17,20 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>5.0</string>
+	<string>6.0</string>
 	<key>CFBundleVersion</key>
-	<string>10</string>
+	<string>11</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.trentonrobison.lambda.ios</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>lambda</string>
+			</array>
+		</dict>
+	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSAppTransportSecurity</key>
@@ -38,6 +49,10 @@
 	</array>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>LambDa saves pictures you draw directly to your Photos library when you tap Save.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>LambDa optionally checks your upcoming Apple Calendar events on-device when you ask about your schedule.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>LambDa optionally reads and adds Apple Reminders on-device when you ask it to remind you.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>LambDa uses your microphone for hands-free voice dictation.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

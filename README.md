@@ -26,7 +26,7 @@ Designed to serve both **everyday family use** (calm Everyday Mode, large readab
 cd macos
 ./package-dmg.sh
 ```
-Outputs `Dist/LambDa-5.0.dmg`, `Dist/LambDa-5.0.zip`, and installs `~/Applications/LambDa.app`.
+Outputs `Dist/LambDa-6.0.dmg`, `Dist/LambDa-6.0.zip`, and installs `~/Applications/LambDa.app`.
 
 To sign and notarize with an Apple Developer ID certificate for zero Gatekeeper warnings when sharing with friends:
 ```bash

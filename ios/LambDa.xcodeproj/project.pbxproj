@@ -20,6 +20,7 @@
 		AA0000120000000000000012 /* SharedVisualCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000140000000000000014 /* SharedVisualCore.swift */; };
 		AA0000130000000000000013 /* iOSVisualStudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000150000000000000015 /* iOSVisualStudio.swift */; };
 		AA0000140000000000000014 /* iOSNetworkAndSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000160000000000000016 /* iOSNetworkAndSync.swift */; };
+		AA0000150000000000000015 /* iOSAppIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000170000000000000017 /* iOSAppIntents.swift */; };
 		AA0000070000000000000007 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000070000000000000007 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
@@ -37,6 +38,7 @@
 		BB0000140000000000000014 /* SharedVisualCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SharedVisualCore.swift; path = "../Shared/LambDaCore/Sources/LambDaCore/SharedVisualCore.swift"; sourceTree = SOURCE_ROOT; };
 		BB0000150000000000000015 /* iOSVisualStudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSVisualStudio.swift; sourceTree = "<group>"; };
 		BB0000160000000000000016 /* iOSNetworkAndSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSNetworkAndSync.swift; sourceTree = "<group>"; };
+		BB0000170000000000000017 /* iOSAppIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSAppIntents.swift; sourceTree = "<group>"; };
 		BB0000070000000000000007 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		BB0000080000000000000008 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		BB0000090000000000000009 /* LambDa.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LambDa.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -77,6 +79,7 @@
 				BB0000140000000000000014 /* SharedVisualCore.swift */,
 				BB0000150000000000000015 /* iOSVisualStudio.swift */,
 				BB0000160000000000000016 /* iOSNetworkAndSync.swift */,
+				BB0000170000000000000017 /* iOSAppIntents.swift */,
 				BB0000070000000000000007 /* Assets.xcassets */,
 				BB0000080000000000000008 /* Info.plist */,
 			);
@@ -173,6 +176,7 @@
 				AA0000120000000000000012 /* SharedVisualCore.swift in Sources */,
 				AA0000130000000000000013 /* iOSVisualStudio.swift in Sources */,
 				AA0000140000000000000014 /* iOSNetworkAndSync.swift in Sources */,
+				AA0000150000000000000015 /* iOSAppIntents.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -210,7 +214,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 10;
+				CURRENT_PROJECT_VERSION = 11;
 				DEVELOPMENT_TEAM = 6Q92BDDXU3;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
@@ -219,7 +223,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 5.0;
+				MARKETING_VERSION = 6.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.trentonrobison.lambda.ios;
 				PRODUCT_NAME = LambDa;
 				SWIFT_VERSION = 5.0;
@@ -232,7 +236,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 10;
+				CURRENT_PROJECT_VERSION = 11;
 				DEVELOPMENT_TEAM = 6Q92BDDXU3;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
@@ -241,7 +245,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 5.0;
+				MARKETING_VERSION = 6.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.trentonrobison.lambda.ios;
 				PRODUCT_NAME = LambDa;
 				SWIFT_VERSION = 5.0;

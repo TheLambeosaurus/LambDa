@@ -441,6 +441,13 @@ struct ChatRunState {
     @Published var canvasTitle: String = "Draft"
     @Published var canvasContent: String = ""
     @Published var canvasRewriting: Bool = false
+    @Published var canvasUndoStack: [String] = []
+    @Published var canvasRedoStack: [String] = []
+    @Published var canvasPendingDiff: (original: String, proposed: String, range: NSRange?)? = nil
+    @Published var showOnboarding = false
+    @Published var showCommandPalette = false
+    @Published var transcribingAudio = false
+    @Published var ramStatusNotice = ""
     @Published var githubPRs: [GitHubPRSummary] = []
     @Published var githubRuns: [GitHubRunSummary] = []
     @Published var githubAvailable: Bool = false
@@ -699,6 +706,11 @@ struct ChatRunState {
         let warning = problem
         current = chats[0].id
         problem = warning
+        #if !QA
+        if !settings.hasCompletedOnboarding && chats.count <= 1 && chats[0].messages.isEmpty {
+            showOnboarding = true
+        }
+        #endif
         AppLogger.shared.info("startup", "LambDa initialized (\(chats.count) chat(s), model=\(settings.selectedModel))")
 
         for p in CloudProviderID.allCases {
@@ -1345,7 +1357,7 @@ struct ChatRunState {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = true
-        panel.allowedContentTypes = [.plainText, .pdf, .image, .json, .commaSeparatedText, .sourceCode, .xml, .yaml, .rtf, .folder, UTType(filenameExtension: "docx") ?? .data]
+        panel.allowedContentTypes = [.plainText, .pdf, .image, .audio, .json, .commaSeparatedText, .sourceCode, .xml, .yaml, .rtf, .folder, UTType(filenameExtension: "docx") ?? .data]
         guard panel.runModal() == .OK else { return }
         for url in panel.urls {
             handleDroppedOrPickedURL(url)
@@ -1368,6 +1380,10 @@ struct ChatRunState {
             return
         }
         let ext = u.pathExtension.lowercased()
+        if AudioMemoTranscriber.isAudioFile(u) {
+            transcribeAudioAttachment(u)
+            return
+        }
         if ext != "pdf" && ext != "docx" && ext != "rtf", let im = NSImage(contentsOf: u), im.size.width > 0, im.size.height > 0 {
             attachImage(im, name: u.lastPathComponent)
             return
@@ -2224,6 +2240,7 @@ struct ChatRunState {
             var schemas: [[String: Any]] = []
             if !online && !useAppleOnDevice && modelCaps.contains("tools") {
                 schemas.append(contentsOf: VisualTools.toolSchemas)
+                schemas.append(contentsOf: AppleCalendarRemindersTools.toolSchemas)
             }
             if !isEveryday && settings.codingMode == .agent {
                 if workspaceRoot != nil { schemas.append(contentsOf: WorkspaceTools.ollamaToolSchemas) }
@@ -2687,6 +2704,74 @@ struct ChatRunState {
                             if let count = activeRuns[targetChatID]?.liveTools.count, toolIndex < count {
                                 activeRuns[targetChatID]?.liveTools[toolIndex] = activity
                             }
+                        } else if AppleCalendarRemindersTools.toolNames.contains(rawCall.name) {
+                            let argsData = try? JSONSerialization.data(withJSONObject: rawCall.arguments, options: [.sortedKeys])
+                            let argsJSON = argsData.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                            let isWrite = AppleCalendarRemindersTools.writeToolNames.contains(rawCall.name)
+                            let titleArg = (rawCall.arguments["title"] as? String) ?? ""
+                            activity = ToolActivity(
+                                id: rawCall.id,
+                                name: rawCall.name,
+                                summary: isWrite ? "Save to Apple \(rawCall.name.hasPrefix("calendar") ? "Calendar" : "Reminders"): \(titleArg.prefix(34))" : "Check Apple \(rawCall.name.hasPrefix("calendar") ? "Calendar" : "Reminders")",
+                                argumentsJSON: argsJSON,
+                                status: isWrite ? .pendingApproval : .running
+                            )
+                            activeRuns[targetChatID]?.liveTools.append(activity)
+                            toolIndex = (activeRuns[targetChatID]?.liveTools.count ?? 1) - 1
+                            let startT = Date()
+
+                            var approved = true
+                            if isWrite {
+                                setRunStatus("Waiting for approval: \(activity.summary)")
+                                activeRuns[targetChatID]?.pendingApproval = PendingToolApproval(
+                                    activity: activity,
+                                    isCommand: true,
+                                    commandText: "\(activity.summary)\(rawCall.arguments["start_iso"].map { " (\($0))" } ?? "")"
+                                )
+                                if settings.playBellSound { LambDaBell.ring(forNeedInput: true) }
+                                let decision = await withCheckedContinuation { (cont: CheckedContinuation<ApprovalDecision, Never>) in
+                                    self.activeRuns[targetChatID]?.approvalContinuation = cont
+                                }
+                                approved = (decision != .reject)
+                            }
+
+                            if !approved {
+                                activity.status = .rejected
+                                activity.output = "Rejected by user."
+                            } else {
+                                activity.status = .running
+                                if let count = activeRuns[targetChatID]?.liveTools.count, toolIndex < count {
+                                    activeRuns[targetChatID]?.liveTools[toolIndex] = activity
+                                }
+                                let res: (ok: Bool, output: String, summary: String)
+                                switch rawCall.name {
+                                case "calendar_list_events":
+                                    let days = (rawCall.arguments["days_ahead"] as? Int) ?? 7
+                                    res = await AppleCalendarRemindersTools.listUpcomingEvents(daysAhead: days)
+                                case "calendar_create_event":
+                                    let startISO = (rawCall.arguments["start_iso"] as? String) ?? ""
+                                    let dur = (rawCall.arguments["duration_minutes"] as? Int) ?? 60
+                                    let notes = rawCall.arguments["notes"] as? String
+                                    res = await AppleCalendarRemindersTools.createEvent(title: titleArg, startISO: startISO, durationMinutes: dur, notes: notes)
+                                case "reminders_list":
+                                    let listName = rawCall.arguments["list_name"] as? String
+                                    res = await AppleCalendarRemindersTools.listReminders(listName: listName)
+                                case "reminders_add":
+                                    let listName = rawCall.arguments["list_name"] as? String
+                                    let dueISO = rawCall.arguments["due_iso"] as? String
+                                    let notes = rawCall.arguments["notes"] as? String
+                                    res = await AppleCalendarRemindersTools.addReminder(title: titleArg, listName: listName, dueISO: dueISO, notes: notes)
+                                default:
+                                    res = (false, "Unknown calendar/reminder tool", "Unknown tool")
+                                }
+                                activity.output = res.output
+                                activity.summary = res.summary
+                                activity.status = res.ok ? .completed : .failed
+                            }
+                            activity.durationSeconds = Date().timeIntervalSince(startT)
+                            if let count = activeRuns[targetChatID]?.liveTools.count, toolIndex < count {
+                                activeRuns[targetChatID]?.liveTools[toolIndex] = activity
+                            }
                         } else if AgentBrowserController.toolNames.contains(rawCall.name) {
                             inspectorTab = .browser
                             settings.showRightPane = true
@@ -3105,6 +3190,7 @@ struct ChatRunState {
               `{"type":"bar"|"horizontal_bar"|"line"|"area"|"pie"|"donut","title":"Chart Title","xLabel":"X","yLabel":"Y","data":[{"label":"A","value":42}]}`
             - INTERACTIVE WIDGETS / VECTOR ART: Fenced ` ```svg ` blocks auto-render as inline pictures, and ` ```html ` blocks render inside a live sandboxed preview card.
             - CALLOUTS, MATH & CHECKLISTS: Use GitHub alert callouts (`> [!TIP]`, `> [!NOTE]`, `> [!IMPORTANT]`, `> [!WARNING]`, `> [!CAUTION]`), LaTeX math (`$$ ... $$` for display formulas, `$...$` inline), Markdown tables, task checklists (`- [x]` / `- [ ]`), and `<details><summary>Title</summary>...</details>` when they make answers clearer.
+            - APPLE CALENDAR & REMINDERS (On-Device): You have local tools `calendar_list_events`, `calendar_create_event`, `reminders_list`, and `reminders_add` when the user asks about their schedule or reminders (creating events/reminders automatically asks user approval).
             """
         }
 

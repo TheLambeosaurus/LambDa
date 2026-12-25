@@ -108,9 +108,37 @@ enum IOSDocumentImporter {
     }
 }
 
-// MARK: - 3. iOS ↔ Mac Private Sync Bundle Import/Export (Works via iCloud Drive Files!)
+// MARK: - 3. iOS ↔ Mac Private Sync Bundle Import/Export + Auto-Sync Security-Scoped Bookmark (iCloud Drive!)
 
 enum IOSSyncBridge {
+    private static let bookmarkKey = "com.trentonrobison.lambda.ios.syncBookmark"
+
+    static var hasSavedSyncBookmark: Bool {
+        UserDefaults.standard.data(forKey: bookmarkKey) != nil
+    }
+
+    static func saveSyncBookmark(for url: URL) {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        if let data = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
+            UserDefaults.standard.set(data, forKey: bookmarkKey)
+        }
+    }
+
+    static func resolveSavedSyncURL() -> URL? {
+        guard let data = UserDefaults.standard.data(forKey: bookmarkKey) else { return nil }
+        var isStale = false
+        guard let url = try? URL(resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &isStale) else {
+            return nil
+        }
+        if isStale { saveSyncBookmark(for: url) }
+        return url
+    }
+
+    static func clearSyncBookmark() {
+        UserDefaults.standard.removeObject(forKey: bookmarkKey)
+    }
+
     static func exportBundle(chats: [IOSChat], memories: [MemoryItem]) -> LambDaSyncBundle {
         let synced: [SyncedChatRecord] = chats.prefix(80).map { c in
             SyncedChatRecord(

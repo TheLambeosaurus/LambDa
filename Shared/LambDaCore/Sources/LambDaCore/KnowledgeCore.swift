@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(NaturalLanguage)
+import NaturalLanguage
+#endif
 
 // MARK: - 1. Local Offline BM25 Chunked Document Search (RAG for 100-Page PDFs, DOCX, CSV & Manuals)
 
@@ -216,7 +219,7 @@ public enum DocumentRAG {
         )
     }
 
-    /// BM25 + phrase-boost search across all attached/Space indexed documents.
+    /// Hybrid Semantic (Apple NaturalLanguage sentence embeddings) + BM25 Lexical Search via Reciprocal Rank Fusion (100% offline, zero downloads!).
     public static func search(
         query: String,
         in documents: [IndexedDocument],
@@ -257,9 +260,10 @@ public enum DocumentRAG {
             }
         }
 
+        // 1. Lexical BM25 + exact phrase score
         let k1 = 1.5
         let b = 0.75
-        var scored: [RAGHit] = []
+        var bm25Scores: [Double] = Array(repeating: 0.0, count: allChunks.count)
         for (i, chunk) in allChunks.enumerated() {
             let tokens = docTokenLists[i]
             let dl = Double(tokens.count)
@@ -276,30 +280,102 @@ public enum DocumentRAG {
                 let den = Double(f) + k1 * (1.0 - b + b * (dl / avgLen))
                 score += idf * (num / max(0.001, den))
             }
-            // Phrase & substring bonus for numbers/codes (e.g. "$500", "section 4.2", policy numbers)
             if qLower.count >= 4 && chunk.text.lowercased().contains(qLower) {
                 score += 4.5
             }
-            if score > 0 {
-                scored.append(RAGHit(chunk: chunk, score: score))
-            }
+            bm25Scores[i] = score
         }
 
-        if scored.isEmpty {
-            // Fallback to opening chunks if nothing lexically overlapped
+        // 2. Semantic score via built-in Apple NaturalLanguage word + sentence embeddings (zero downloads, 100% offline!)
+        let semanticScores = computeSemanticScores(query: query, queryTokens: Array(uniqueQueryTerms), chunks: allChunks, docTokenLists: docTokenLists)
+
+        // 3. Reciprocal Rank Fusion (RRF) combining exact BM25 and conceptual semantic similarity
+        let bm25Ranked = bm25Scores.enumerated().filter { $0.element > 0 }.sorted { $0.element > $1.element }.map(\.offset)
+        let maxSem = semanticScores.max() ?? 0
+        let semCutoff = max(0.15, maxSem * 0.55)
+        let semRanked = semanticScores.enumerated().filter { $0.element >= semCutoff }.sorted { $0.element > $1.element }.map(\.offset)
+
+        var rrfByIndex: [Int: Double] = [:]
+        for (rank, idx) in bm25Ranked.enumerated() {
+            // Give lexical exact/BM25 strong weight so exact IDs & numbers always stay #1
+            rrfByIndex[idx, default: 0] += 1.35 / Double(40 + rank + 1)
+            if bm25Scores[idx] >= 4.0 { rrfByIndex[idx, default: 0] += 0.04 }
+        }
+        for (rank, idx) in semRanked.enumerated() {
+            rrfByIndex[idx, default: 0] += 1.0 / Double(45 + rank + 1)
+        }
+
+        if rrfByIndex.isEmpty {
             return Array(allChunks.prefix(min(topK, 3))).map { RAGHit(chunk: $0, score: 0.1) }
         }
 
-        scored.sort { $0.score > $1.score }
+        let sortedIndices = rrfByIndex.sorted { $0.value > $1.value }.map(\.key)
         var out: [RAGHit] = []
         var chars = 0
-        for hit in scored {
+        for idx in sortedIndices {
             if out.count >= topK { break }
-            if chars + hit.chunk.text.count > maxTotalChars && !out.isEmpty { continue }
-            out.append(hit)
-            chars += hit.chunk.text.count
+            let chunk = allChunks[idx]
+            if chars + chunk.text.count > maxTotalChars && !out.isEmpty { continue }
+            out.append(RAGHit(chunk: chunk, score: rrfByIndex[idx] ?? 0))
+            chars += chunk.text.count
         }
         return out
+    }
+
+    private static func computeSemanticScores(
+        query: String,
+        queryTokens: [String],
+        chunks: [DocumentChunk],
+        docTokenLists: [[String]]
+    ) -> [Double] {
+        var scores = Array(repeating: 0.0, count: chunks.count)
+        guard chunks.count <= 400 else { return scores }
+
+        #if canImport(NaturalLanguage)
+        // Word-level MaxSim via Apple's built-in NLEmbedding catches concept pairs like dog <-> canine, car <-> vehicle, cost <-> deductible
+        if let wordEmb = NLEmbedding.wordEmbedding(for: .english), !queryTokens.isEmpty {
+            let qVecs = queryTokens.compactMap { wordEmb.vector(for: $0) }
+            if !qVecs.isEmpty {
+                for (i, tokens) in docTokenLists.enumerated() {
+                    let uniqueDocWords = Array(Set(tokens).prefix(70))
+                    let dVecs = uniqueDocWords.compactMap { wordEmb.vector(for: $0) }
+                    guard !dVecs.isEmpty else { continue }
+                    var bestSum = 0.0
+                    for qv in qVecs {
+                        var best = 0.0
+                        for dv in dVecs {
+                            let sim = cosineSimilarity(qv, dv)
+                            if sim > best { best = sim }
+                        }
+                        bestSum += max(0, best)
+                    }
+                    scores[i] += (bestSum / Double(qVecs.count)) * 0.70
+                }
+            }
+        }
+        // Blend sentence-level embedding when available on macOS/iOS
+        if let sentEmb = NLEmbedding.sentenceEmbedding(for: .english),
+           let qVec = sentEmb.vector(for: String(query.prefix(260))) {
+            for (i, chunk) in chunks.enumerated() {
+                if let cVec = sentEmb.vector(for: String(chunk.text.prefix(420))) {
+                    scores[i] += max(0, cosineSimilarity(qVec, cVec)) * 0.30
+                }
+            }
+        }
+        #endif
+        return scores
+    }
+
+    private static func cosineSimilarity(_ a: [Double], _ b: [Double]) -> Double {
+        guard a.count == b.count, !a.isEmpty else { return 0 }
+        var dot = 0.0, na = 0.0, nb = 0.0
+        for i in 0..<a.count {
+            dot += a[i] * b[i]
+            na += a[i] * a[i]
+            nb += b[i] * b[i]
+        }
+        let denom = sqrt(na) * sqrt(nb)
+        return denom > 0 ? (dot / denom) : 0
     }
 
     public static func formatContextBlock(hits: [RAGHit]) -> String {

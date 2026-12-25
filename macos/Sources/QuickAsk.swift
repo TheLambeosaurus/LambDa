@@ -257,11 +257,35 @@ struct QuickAskView: View {
                     openMainWindow()
                     onDismiss?()
                 } label: {
-                    Label("Open Full App", systemImage: "macwindow")
+                    Label("Open App", systemImage: "macwindow")
                         .font(.system(size: 11.5))
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+
+                Button {
+                    onDismiss?()
+                    openMainWindow()
+                    desk.captureScreenSnipToChat()
+                } label: {
+                    Label("Snip", systemImage: "camera.viewfinder")
+                        .font(.system(size: 11.5))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Capture screen region into LambDa chat (⌘⇧L)")
+
+                if desk.ollamaOnline {
+                    Button {
+                        desk.unloadRunningLocalModels()
+                    } label: {
+                        Label("Free RAM", systemImage: "memorychip")
+                            .font(.system(size: 11.5))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Unload running Ollama models from unified memory")
+                }
 
                 Spacer()
 

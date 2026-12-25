@@ -370,13 +370,14 @@ struct AppSettings: Codable, Equatable, Sendable {
     var playBellSound: Bool = true
     var enableiCloudSync: Bool = false
     var shareOllamaOnLAN: Bool = false
+    var hasCompletedOnboarding: Bool = false
     var updateGitHubRepo: String = "TheLambeosaurus/LambDa"
 
     enum CodingKeys: String, CodingKey {
         case ollamaBaseURL, selectedModel, experienceMode, codingMode, persona, contextLength, maxTokens
         case temperature, customInstructions, autoApproveReads, autoApproveEdits, showRightPane
         case workbenchOnLeft, didUpgradeWorkbenchV37, didUpgradeWorkbenchV371, didUpgradeCodexLayoutV38
-        case sendOnReturn, allowWebSearch, playBellSound, enableiCloudSync, shareOllamaOnLAN, updateGitHubRepo
+        case sendOnReturn, allowWebSearch, playBellSound, enableiCloudSync, shareOllamaOnLAN, hasCompletedOnboarding, updateGitHubRepo
     }
 
     init() {}
@@ -411,6 +412,8 @@ struct AppSettings: Codable, Equatable, Sendable {
         playBellSound = try c.decodeIfPresent(Bool.self, forKey: .playBellSound) ?? true
         enableiCloudSync = try c.decodeIfPresent(Bool.self, forKey: .enableiCloudSync) ?? false
         shareOllamaOnLAN = try c.decodeIfPresent(Bool.self, forKey: .shareOllamaOnLAN) ?? false
+        // Existing upgraded installations already know their way around; fresh installs see the 20s welcome wizard
+        hasCompletedOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? true
         let savedRepo = try c.decodeIfPresent(String.self, forKey: .updateGitHubRepo) ?? ""
         updateGitHubRepo = (savedRepo.isEmpty || savedRepo == "t1miller/LambDa") ? "TheLambeosaurus/LambDa" : savedRepo
     }
