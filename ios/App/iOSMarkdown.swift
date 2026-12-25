@@ -60,6 +60,7 @@ enum IOSMarkdownBlock: Identifiable {
 struct IOSMarkdownView: View {
     let text: String
     let fontSize: CGFloat
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -129,7 +130,16 @@ struct IOSMarkdownView: View {
                         }
                     }
                 case .code(let lang, let code, _):
-                    IOSCodeCard(language: lang, code: code)
+                    let lowLang = lang.lowercased()
+                    if lowLang == "svg" || (lowLang.isEmpty && code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("<svg")) {
+                        IOSRenderedSVGView(svg: code, title: "Illustration", badge: "SVG", rawSource: code)
+                    } else if lowLang == "mermaid", let svg = SharedVisualCore.renderMermaidToSVG(code, darkMode: colorScheme == .dark) {
+                        IOSRenderedSVGView(svg: svg, title: "Diagram", badge: "Diagram", rawSource: code)
+                    } else if lowLang == "chart", let spec = SharedChartSpec.parse(code) {
+                        IOSInlineChartCard(spec: spec, rawJSON: code)
+                    } else {
+                        IOSCodeCard(language: lang, code: code)
+                    }
                 case .divider:
                     Divider().padding(.vertical, 4)
                 }

@@ -196,6 +196,9 @@ struct Chat: Codable, Identifiable, Sendable {
     var messages = [Message]()
     var customTitle: String?
     var workspacePath: String?
+    var worktreeBasePath: String?
+    var spaceID: UUID?
+    var ragDocuments: [IndexedDocument]?
     var modelOverride: String?
     var isPinned: Bool = false
     var createdAt: Date = Date()
@@ -220,7 +223,7 @@ struct Chat: Codable, Identifiable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, messages, customTitle, workspacePath, modelOverride, isPinned, createdAt, updatedAt
+        case id, messages, customTitle, workspacePath, worktreeBasePath, spaceID, ragDocuments, modelOverride, isPinned, createdAt, updatedAt
     }
 
     init(
@@ -228,6 +231,9 @@ struct Chat: Codable, Identifiable, Sendable {
         messages: [Message] = [],
         customTitle: String? = nil,
         workspacePath: String? = nil,
+        worktreeBasePath: String? = nil,
+        spaceID: UUID? = nil,
+        ragDocuments: [IndexedDocument]? = nil,
         modelOverride: String? = nil,
         isPinned: Bool = false,
         createdAt: Date = Date(),
@@ -237,6 +243,9 @@ struct Chat: Codable, Identifiable, Sendable {
         self.messages = messages
         self.customTitle = customTitle
         self.workspacePath = workspacePath
+        self.worktreeBasePath = worktreeBasePath
+        self.spaceID = spaceID
+        self.ragDocuments = ragDocuments
         self.modelOverride = modelOverride
         self.isPinned = isPinned
         self.createdAt = createdAt
@@ -249,6 +258,9 @@ struct Chat: Codable, Identifiable, Sendable {
         messages = try c.decodeIfPresent([Message].self, forKey: .messages) ?? []
         customTitle = try c.decodeIfPresent(String.self, forKey: .customTitle)
         workspacePath = try c.decodeIfPresent(String.self, forKey: .workspacePath)
+        worktreeBasePath = try c.decodeIfPresent(String.self, forKey: .worktreeBasePath)
+        spaceID = try c.decodeIfPresent(UUID.self, forKey: .spaceID)
+        ragDocuments = try c.decodeIfPresent([IndexedDocument].self, forKey: .ragDocuments)
         modelOverride = try c.decodeIfPresent(String.self, forKey: .modelOverride)
         isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
@@ -356,13 +368,15 @@ struct AppSettings: Codable, Equatable, Sendable {
     var sendOnReturn: Bool = true
     var allowWebSearch: Bool = true
     var playBellSound: Bool = true
+    var enableiCloudSync: Bool = false
+    var shareOllamaOnLAN: Bool = false
     var updateGitHubRepo: String = "TheLambeosaurus/LambDa"
 
     enum CodingKeys: String, CodingKey {
         case ollamaBaseURL, selectedModel, experienceMode, codingMode, persona, contextLength, maxTokens
         case temperature, customInstructions, autoApproveReads, autoApproveEdits, showRightPane
         case workbenchOnLeft, didUpgradeWorkbenchV37, didUpgradeWorkbenchV371, didUpgradeCodexLayoutV38
-        case sendOnReturn, allowWebSearch, playBellSound, updateGitHubRepo
+        case sendOnReturn, allowWebSearch, playBellSound, enableiCloudSync, shareOllamaOnLAN, updateGitHubRepo
     }
 
     init() {}
@@ -395,6 +409,8 @@ struct AppSettings: Codable, Equatable, Sendable {
         sendOnReturn = try c.decodeIfPresent(Bool.self, forKey: .sendOnReturn) ?? true
         allowWebSearch = try c.decodeIfPresent(Bool.self, forKey: .allowWebSearch) ?? true
         playBellSound = try c.decodeIfPresent(Bool.self, forKey: .playBellSound) ?? true
+        enableiCloudSync = try c.decodeIfPresent(Bool.self, forKey: .enableiCloudSync) ?? false
+        shareOllamaOnLAN = try c.decodeIfPresent(Bool.self, forKey: .shareOllamaOnLAN) ?? false
         let savedRepo = try c.decodeIfPresent(String.self, forKey: .updateGitHubRepo) ?? ""
         updateGitHubRepo = (savedRepo.isEmpty || savedRepo == "t1miller/LambDa") ? "TheLambeosaurus/LambDa" : savedRepo
     }

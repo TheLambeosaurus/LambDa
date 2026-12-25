@@ -447,7 +447,7 @@ import AppKit
         let keptHidden = try JSONDecoder().decode(AppSettings.self, from: v38HiddenJSON)
         check(keptHidden.showRightPane == false && keptHidden.workbenchOnLeft == false, "v3.8 respects user's explicit right-pane hide preference")
 
-        check(AgentBrowserController.toolSchemas.count == 8, "All 8 live Agent Browser tool schemas are registered")
+        check(AgentBrowserController.toolSchemas.count == 11, "All 11 live Agent Browser tool schemas (including multi-tab) are registered")
         check(
             Desk.interactiveBrowserURL(in: "Change this item to a refund https://www.amazon.com/your-orders/order-details?orderID=114-1424611-4713835") != nil
                 && Desk.interactiveBrowserURL(in: "Use fetch_url to read https://example.com") == nil,
@@ -1113,6 +1113,125 @@ import AppKit
         check(
             genValid.isValid && !genMissing.isValid && drawValid.isValid,
             "ToolCallValidator validates generate_image and draw_picture arguments strictly"
+        )
+
+        // 21. LambDa 5.0 Power Suite Verification
+        // 21a. Multi-tab AgentBrowser & Quick Bookmarks
+        let tabBrowser = AgentBrowserController()
+        let initialTabCount = tabBrowser.tabs.count
+        let tab2 = tabBrowser.newTab(url: "https://example.com", switchTo: true)
+        let listRes = tabBrowser.listTabsForAgent()
+        tabBrowser.closeTab(id: tab2.id)
+        check(
+            initialTabCount == 1 && listRes.ok && listRes.output.contains("Open Browser Tabs (2)") && tabBrowser.tabs.count == 1 && !tabBrowser.bookmarks.isEmpty,
+            "Multi-tab AgentBrowser creates, lists, switches, closes tabs, and loads Quick Bookmarks cleanly"
+        )
+
+        // 21b. Large Document Local BM25 RAG (exceeding maxSingleFileBytes without rejection!) + Space + Memory injection
+        let ragDesk = Desk()
+        ragDesk.start()
+        ragDesk.addMemory("User prefers concise bullet points", category: .preference)
+        ragDesk.createSpace(name: "Insurance", instructions: "Always cite exact policy sections.")
+        let spaceID = ragDesk.spaces[0].id
+        ragDesk.assignSpaceToCurrentChat(spaceID)
+        var bigRows = ["Date,Category,Amount,Vendor"]
+        for r in 1...800 {
+            bigRows.append("2026-12-01,Utilities,\(r).50,PacificPower\(r)")
+        }
+        let bigCSVURL = FileManager.default.temporaryDirectory.appending(path: "lambda-big-\(UUID().uuidString).csv")
+        try bigRows.joined(separator: "\n").write(to: bigCSVURL, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: bigCSVURL) }
+        ragDesk.loadFile(bigCSVURL)
+        let ragTranscript = ragDesk.buildBaseTranscript(
+            messages: [Message(role: "user", content: "How much did we pay PacificPower777?")],
+            pages: [], modelName: "gemma4:12b", isFast: false, persona: .everyday,
+            customInstructions: "", workspaceRoot: nil, useTools: false, allowWebTools: false,
+            maxContextTokens: 8192, maxBytes: 24_000
+        )
+        let ragSys = (ragTranscript.first?["content"] as? String) ?? ""
+        let ragUser = (ragTranscript.last?["content"] as? String) ?? ""
+        check(
+            ragDesk.problem.isEmpty
+                && (ragDesk.activeChat?.ragDocuments?.count ?? 0) == 1
+                && ragSys.contains("User prefers concise bullet points")
+                && ragSys.contains("Always cite exact policy sections.")
+                && ragUser.contains("PacificPower777")
+                && ragUser.contains("Date,Category,Amount,Vendor"),
+            "Long CSV auto-indexes into offline BM25 RAG (zero byte-cap rejection) and injects Memory, Space & exact cited rows"
+        )
+
+        // 21c. Slash /remember, Live Context Meter & Smart Auto Router
+        check(ragDesk.tryHandleSlashCommand("/remember Dog named Lamb") && ragDesk.memories.contains(where: { $0.text == "Dog named Lamb" }), "Slash /remember persists local memory item immediately")
+        let ctxMeter = ragDesk.activeContextUsage
+        check(ctxMeter.maxTokens >= 4096 && ctxMeter.usedTokens > 0 && ctxMeter.ratio >= 0 && ctxMeter.ratio <= 1.0, "Desk.activeContextUsage computes bounded live context fill telemetry")
+        ragDesk.selectedModel = SmartModelRouter.autoModelID
+        check(ragDesk.isUsingSmartAuto && ragDesk.activeModelDisplayName == "Auto (Smart)", "Smart Auto model mode activates cleanly in Desk")
+
+        // 21d. Git Worktrees + Selective Hunk-by-Hunk Diff Revert on real git repository
+        let proGitWS = FileManager.default.temporaryDirectory.appending(path: "lambda-gitpro-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: proGitWS, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: proGitWS) }
+        let baseFileContent = (1...20).map { "line \($0)" }.joined(separator: "\n") + "\n"
+        try baseFileContent.write(to: proGitWS.appending(path: "sample.txt"), atomically: true, encoding: .utf8)
+        _ = await WorkspaceTools.runShellCommand("git init -b main && git config user.email t@t.com && git config user.name T && git add sample.txt && git commit -m init", in: proGitWS)
+
+        // Create & remove isolated worktree
+        let wtCreate = GitProTools.createIsolatedWorktree(from: proGitWS, slug: "refactor-test")
+        var wtOK = false
+        if case .success(let created) = wtCreate {
+            let listed = GitProTools.listWorktrees(in: proGitWS)
+            let rmRes = GitProTools.removeWorktree(worktreeURL: created.worktreeURL, baseRepo: proGitWS)
+            if case .success = rmRes {
+                wtOK = listed.count >= 2 && created.branch.hasPrefix("lambda/refactor-test-")
+            }
+        }
+        check(wtOK, "GitProTools creates, lists, and cleans up isolated git worktrees cleanly")
+
+        // Edit two distant hunks (line 2 and line 19), then revert ONLY Hunk 2 while keeping Hunk 1!
+        var lines20 = (1...20).map { "line \($0)" }
+        lines20[1] = "line 2 EDITED"
+        lines20[18] = "line 19 EDITED"
+        try (lines20.joined(separator: "\n") + "\n").write(to: proGitWS.appending(path: "sample.txt"), atomically: true, encoding: .utf8)
+        let twoHunkChanges = await WorkspaceTools.gitChanges(in: proGitWS)
+        let parsedTwo = DiffHunkParser.parse(twoHunkChanges.first?.diff ?? "")
+        var hunkRevertOK = false
+        if parsedTwo.hunks.count == 2 {
+            let patch2 = parsedTwo.patchForSingleHunk(parsedTwo.hunks[1])
+            if case .success = GitProTools.revertHunk(patch: patch2, in: proGitWS) {
+                let after = (try? String(contentsOf: proGitWS.appending(path: "sample.txt"), encoding: .utf8)) ?? ""
+                hunkRevertOK = after.contains("line 2 EDITED") && !after.contains("line 19 EDITED") && after.contains("line 19\n")
+            }
+        }
+        check(hunkRevertOK, "Selective Hunk-by-Hunk git revert restores Hunk 2 while preserving Hunk 1 untouched")
+
+        // 21e. DocumentExportHelper HTML + PDF generation
+        let exportHTML = DocumentExportHelper.markdownToHTML(title: "Recipe", markdown: "# Pasta\n\n> [!TIP]\n> Salt the water.\n\n- [x] Boil water")
+        let pdfData = await DocumentExportHelper.renderHTMLToPDFData(exportHTML)
+        check(
+            exportHTML.contains("<h1>Pasta</h1>") && (pdfData?.prefix(5) == Data("%PDF-".utf8)),
+            "DocumentExportHelper renders formatted Markdown to valid paginated PDF (\(pdfData?.count ?? 0) bytes)"
+        )
+
+        // 21f. Private iCloud Drive Conflict-Free LWW Sync round-trip
+        let syncFolder = FileManager.default.temporaryDirectory.appending(path: "lambda-sync-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: syncFolder) }
+        let macChat = Chat(messages: [Message(role: "user", content: "Hello from Mac")], customTitle: "Mac Thread")
+        let phoneChatID = UUID()
+        let phoneBundle = LambDaSyncBundle(
+            deviceName: "Wife iPhone",
+            chats: [SyncedChatRecord(id: phoneChatID, customTitle: "iPhone Recipe", isPinned: true, updatedAt: Date(), messages: [SyncedMessageRecord(id: UUID(), role: "user", content: "Easy pasta?")])],
+            memories: [MemoryItem(text: "No peanuts", category: .family)],
+            routines: []
+        )
+        try FileManager.default.createDirectory(at: syncFolder, withIntermediateDirectories: true)
+        try JSONEncoder().encode(phoneBundle).write(to: syncFolder.appending(path: "lambda-sync-v1.json"))
+        let synced = try LambDaICloudSync.syncWithFolder(folder: syncFolder, localChats: [macChat], localMemories: [MemoryItem(text: "Uses SwiftUI", category: .work)], localRoutines: SavedRoutine.starterRoutines)
+        check(
+            synced.mergedChats.count == 2
+                && synced.mergedChats.contains(where: { $0.id == phoneChatID && $0.customTitle == "iPhone Recipe" })
+                && synced.mergedMemories.count == 2
+                && synced.importedCount >= 1,
+            "LambDaICloudSync merges Mac & iPhone chats and memories conflict-free without overwriting either side"
         )
 
         print("CodingQA Total", count, "failures", errors)

@@ -1,11 +1,15 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct IOSSetupView: View {
     @ObservedObject var store: LambDaStore
     @Environment(\.dismiss) private var dismiss
+    @StateObject private var bonjour = IOSBonjourMacFinder()
     @State private var draftKeys: [IOSProviderID: String] = [:]
     @State private var macAddress = ""
+    @State private var newMemory = ""
+    @State private var showSyncPicker = false
 
     var body: some View {
         NavigationStack {
@@ -58,6 +62,30 @@ struct IOSSetupView: View {
                         Text("Private · Home Wi-Fi")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.green)
+                        Spacer()
+                        if bonjour.isSearching {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+
+                    if !bonjour.discoveredMacs.isEmpty {
+                        ForEach(bonjour.discoveredMacs) { mac in
+                            Button {
+                                macAddress = mac.baseURL
+                                store.settings.homeMacOllamaURL = mac.baseURL
+                                Task { await store.refreshHomeMacModels() }
+                            } label: {
+                                HStack {
+                                    Image(systemName: "desktopcomputer").foregroundStyle(.teal)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(mac.name).font(.subheadline.weight(.semibold))
+                                        Text(mac.baseURL).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Text("Connect").font(.caption.bold()).foregroundStyle(.teal)
+                                }
+                            }
+                        }
                     }
 
                     TextField("http://192.168.1.50:11434", text: $macAddress)
@@ -80,9 +108,50 @@ struct IOSSetupView: View {
                         }
                     }
                 } header: {
-                    Text("Home Mac Offline Bridge (Optional)")
+                    Text("Home Mac Offline Bridge (Auto-Discovery)")
                 } footer: {
-                    Text("If your Mac runs Ollama on the same Wi-Fi (with OLLAMA_HOST=0.0.0.0:11434), enter its local IP address to use your Mac's local models privately from your iPhone.")
+                    Text("Turn on “Advertise local Ollama on Home Wi-Fi” in LambDa on your Mac to discover it here automatically in 1 tap — or enter its IP manually.")
+                }
+
+                Section {
+                    Button {
+                        showSyncPicker = true
+                    } label: {
+                        Label("Sync Chats & Memories with Mac (iCloud Drive)", systemImage: "icloud.and.arrow.up")
+                    }
+                    if !store.syncStatus.isEmpty {
+                        Text(store.syncStatus).font(.caption).foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("Mac ↔ iPhone Private Sync")
+                } footer: {
+                    Text("Pick iCloud Drive → LambDa → lambda-sync-v1.json to merge your Mac and iPhone threads & memories privately in your own Apple account.")
+                }
+
+                Section {
+                    HStack {
+                        TextField("Add preference (e.g. “Simple explanations”)…", text: $newMemory)
+                        Button("Add") {
+                            store.addMemory(newMemory)
+                            newMemory = ""
+                        }
+                        .disabled(newMemory.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                    ForEach(store.memories) { item in
+                        HStack {
+                            Text(item.text).font(.subheadline)
+                            Spacer()
+                            Button(role: .destructive) {
+                                store.deleteMemory(id: item.id)
+                            } label: {
+                                Image(systemName: "trash").font(.caption)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Local Personal Memory")
+                } footer: {
+                    Text("Saved privately on your iPhone. Delete any item anytime.")
                 }
             }
             .navigationTitle("LambDa Setup")
@@ -93,12 +162,21 @@ struct IOSSetupView: View {
                         .fontWeight(.semibold)
                 }
             }
+            .fileImporter(isPresented: $showSyncPicker, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
+                if case .success(let urls) = result, let first = urls.first {
+                    store.syncWithMacFile(first)
+                }
+            }
             .onAppear {
                 store.refreshAppleOnDevice()
+                bonjour.startSearching()
                 for p in IOSProviderID.allCases where p.isCloud {
                     draftKeys[p] = store.keys[p] ?? ""
                 }
                 macAddress = store.settings.homeMacOllamaURL
+            }
+            .onDisappear {
+                bonjour.stopSearching()
             }
         }
     }

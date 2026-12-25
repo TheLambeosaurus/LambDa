@@ -8,6 +8,7 @@ struct UpdateCheckResult: Equatable, Sendable {
     var releaseTitle: String
     var releaseNotes: String
     var downloadURL: URL
+    var zipDownloadURL: URL? = nil
     var hasUpdate: Bool
 }
 
@@ -78,12 +79,17 @@ enum AppUpdater {
         let htmlURL = (obj["html_url"] as? String).flatMap(URL.init(string:))
             ?? URL(string: "https://github.com/\(cleanRepo)/releases/latest")!
 
-        // Prefer direct .dmg asset download link if attached to the release
+        // Prefer direct .dmg asset for manual download and .zip asset for 1-click in-app auto-update
         var bestURL = htmlURL
+        var zipURL: URL? = nil
         if let assets = obj["assets"] as? [[String: Any]] {
             if let dmg = assets.first(where: { (($0["name"] as? String) ?? "").lowercased().hasSuffix(".dmg") }),
                let dl = (dmg["browser_download_url"] as? String).flatMap(URL.init(string:)) {
                 bestURL = dl
+            }
+            if let zip = assets.first(where: { (($0["name"] as? String) ?? "").lowercased().hasSuffix(".zip") }),
+               let dl = (zip["browser_download_url"] as? String).flatMap(URL.init(string:)) {
+                zipURL = dl
             }
         }
 
@@ -96,7 +102,81 @@ enum AppUpdater {
             releaseTitle: (obj["name"] as? String) ?? "LambDa \(cleanLatest)",
             releaseNotes: String(((obj["body"] as? String) ?? "").prefix(1200)),
             downloadURL: bestURL,
+            zipDownloadURL: zipURL,
             hasUpdate: newer
         )
+    }
+
+    /// 1-Click In-App Updater: downloads release .zip, extracts via ditto, verifies bundle ID & codesign, swaps app bundle cleanly, and relaunches.
+    static func downloadAndInstallUpdate(
+        from zipURL: URL,
+        onStatus: @escaping @Sendable (String) -> Void
+    ) async throws {
+        guard zipURL.scheme?.lowercased() == "https" else {
+            throw ChatIssue.message("Update URL must use HTTPS.")
+        }
+        let targetApp = Bundle.main.bundleURL
+        guard targetApp.pathExtension == "app" else {
+            throw ChatIssue.message("In-app auto-update is only available when running from LambDa.app.")
+        }
+
+        onStatus("Downloading LambDa update…")
+        let conf = URLSessionConfiguration.ephemeral
+        let session = URLSession(configuration: conf)
+        defer { session.invalidateAndCancel() }
+        let (tempZip, resp) = try await session.download(from: zipURL)
+        guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            throw ChatIssue.message("Failed to download release archive from GitHub.")
+        }
+
+        let stageDir = FileManager.default.temporaryDirectory.appending(path: "lambda-update-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
+        let localZip = stageDir.appending(path: "update.zip")
+        try FileManager.default.moveItem(at: tempZip, to: localZip)
+
+        onStatus("Unpacking & verifying bundle…")
+        let unpack = Process()
+        unpack.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        unpack.arguments = ["-xk", localZip.path, stageDir.path]
+        try unpack.run()
+        unpack.waitUntilExit()
+        guard unpack.terminationStatus == 0 else {
+            throw ChatIssue.message("Could not extract downloaded update archive.")
+        }
+
+        let extractedApp = stageDir.appending(path: "LambDa.app")
+        guard FileManager.default.fileExists(atPath: extractedApp.path),
+              let newBundle = Bundle(url: extractedApp),
+              newBundle.bundleIdentifier == "com.trentonrobison.lambda" else {
+            throw ChatIssue.message("Downloaded archive did not contain a valid LambDa.app bundle.")
+        }
+
+        let verify = Process()
+        verify.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        verify.arguments = ["--verify", "--deep", extractedApp.path]
+        try verify.run()
+        verify.waitUntilExit()
+        guard verify.terminationStatus == 0 else {
+            throw ChatIssue.message("Code signature verification failed for downloaded update.")
+        }
+
+        onStatus("Installing update & restarting LambDa…")
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let scriptPath = stageDir.appending(path: "swap_and_relaunch.sh")
+        let script = """
+        #!/bin/sh
+        while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
+        rm -rf "\(targetApp.path)"
+        /usr/bin/ditto "\(extractedApp.path)" "\(targetApp.path)"
+        /usr/bin/open "\(targetApp.path)"
+        rm -rf "\(stageDir.path)"
+        """
+        try script.write(to: scriptPath, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptPath.path)
+
+        let launcher = Process()
+        launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
+        launcher.arguments = [scriptPath.path]
+        try launcher.run()
     }
 }

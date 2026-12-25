@@ -222,6 +222,41 @@ struct ModelManagerSheet: View {
                         .overlay(RoundedRectangle(cornerRadius: 8).stroke(CodexTheme.border, lineWidth: 1))
                 }
 
+                settingsCard(title: "iPhone Sync & Home Wi-Fi Bridge") {
+                    VStack(alignment: .leading, spacing: 9) {
+                        HStack {
+                            Toggle("Sync chats, memories & routines privately via iCloud Drive", isOn: $desk.settings.enableiCloudSync)
+                                .onChange(of: desk.settings.enableiCloudSync) {
+                                    if desk.settings.enableiCloudSync { desk.syncWithiCloudNow() }
+                                }
+                            Spacer()
+                            Button("Sync Now") {
+                                desk.syncWithiCloudNow()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(!LambDaICloudSync.isAvailable)
+                        }
+                        if !desk.syncStatusMessage.isEmpty {
+                            Text(desk.syncStatusMessage).font(.caption).foregroundStyle(.secondary)
+                        } else if !LambDaICloudSync.isAvailable {
+                            Text("Sign in to iCloud Drive in System Settings to enable Mac ↔ iPhone sync.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+
+                        Divider().opacity(0.5)
+
+                        Toggle("Advertise local Ollama on Home Wi-Fi (Bonjour auto-discovery for iPhone)", isOn: $desk.settings.shareOllamaOnLAN)
+                            .onChange(of: desk.settings.shareOllamaOnLAN) {
+                                desk.syncBonjourAdvertisement()
+                            }
+                        Text("Lets LambDa on your iPhone find this Mac in 1 tap on home Wi-Fi (also run Ollama with OLLAMA_HOST=0.0.0.0:11434 to accept LAN connections).")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.system(size: 13))
+                }
+
                 settingsCard(title: "App Updates") {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 8) {
@@ -238,12 +273,19 @@ struct ModelManagerSheet: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
-                            .disabled(desk.checkingUpdates || desk.settings.updateGitHubRepo.trimmingCharacters(in: .whitespaces).isEmpty)
+                            .disabled(desk.checkingUpdates || desk.installingUpdate || desk.settings.updateGitHubRepo.trimmingCharacters(in: .whitespaces).isEmpty)
                         }
-                        if !desk.updateError.isEmpty {
+                        if desk.installingUpdate {
+                            HStack(spacing: 8) {
+                                CalmSpinner(size: 12)
+                                Text(desk.updateInstallStatus.isEmpty ? "Installing update…" : desk.updateInstallStatus)
+                                    .font(.caption)
+                                    .foregroundStyle(.blue)
+                            }
+                        } else if !desk.updateError.isEmpty {
                             Text(desk.updateError).font(.caption).foregroundStyle(.orange)
                         } else if let res = desk.updateResult {
-                            HStack(spacing: 6) {
+                            HStack(spacing: 8) {
                                 Image(systemName: res.hasUpdate ? "arrow.down.circle.fill" : "checkmark.circle.fill")
                                     .foregroundStyle(res.hasUpdate ? .blue : .green)
                                     .font(.caption)
@@ -251,7 +293,15 @@ struct ModelManagerSheet: View {
                                     .font(.caption)
                                 Spacer()
                                 if res.hasUpdate {
-                                    Link("Download", destination: res.downloadURL)
+                                    if res.zipDownloadURL != nil {
+                                        Button("Install & Restart") {
+                                            desk.installAvailableUpdate()
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .tint(.blue)
+                                        .controlSize(.mini)
+                                    }
+                                    Link("DMG", destination: res.downloadURL)
                                         .font(.caption.bold())
                                 }
                             }

@@ -55,6 +55,7 @@ struct Main: View {
     @State private var editingMessageText = ""
     @State private var copiedMessageID: UUID? = nil
     @StateObject private var voice = VoiceInputController()
+    @StateObject private var liveVoice = LiveVoiceChatController()
     @StateObject private var speaker = SpeechReader()
     @FocusState private var composerFocused: Bool
 
@@ -125,6 +126,23 @@ struct Main: View {
         }
         .sheet(isPresented: $d.showModelManager) {
             ModelManagerSheet(desk: d)
+        }
+        .sheet(isPresented: $d.showKnowledgeSheet) {
+            KnowledgeManagerSheet(desk: d, tab: d.knowledgeSheetTab)
+        }
+        .onChange(of: d.draft) {
+            if liveVoice.isActive {
+                liveVoice.consumeStreamingDraft(d.draft)
+            }
+        }
+        .onChange(of: d.running) {
+            if liveVoice.isActive && !d.running {
+                if let lastText = d.activeChat?.messages.last(where: { $0.role == "assistant" })?.content {
+                    liveVoice.finishAssistantReply(lastText)
+                } else {
+                    liveVoice.startListeningTurn()
+                }
+            }
         }
         .alert("Delete this chat?", isPresented: Binding(get: { confirmDeleteID != nil }, set: { if !$0 { confirmDeleteID = nil } })) {
             Button("Delete", role: .destructive) {
@@ -227,6 +245,31 @@ struct Main: View {
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut("o")
+
+                Button {
+                    d.knowledgeSheetTab = .memory
+                    d.showKnowledgeSheet = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "books.vertical")
+                            .font(.system(size: 12, weight: .medium))
+                            .frame(width: 16)
+                        Text("Memory, Spaces & Routines")
+                            .font(.system(size: 12, weight: .regular))
+                            .lineLimit(1)
+                        Spacer()
+                        if !d.memories.isEmpty || !d.spaces.isEmpty {
+                            Text("\(d.memories.count + d.spaces.count)")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5.5)
+                    .foregroundStyle(.secondary)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
             .padding(.horizontal, 8)
             .padding(.top, 8)
@@ -286,6 +329,17 @@ struct Main: View {
 
                             if let wsPath = group.workspacePath {
                                 Button {
+                                    d.startIsolatedWorktreeThread(from: wsPath)
+                                } label: {
+                                    Image(systemName: "arrow.triangle.branch")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 18, height: 18)
+                                }
+                                .buttonStyle(.plain)
+                                .help("New isolated git worktree thread in \(group.title)")
+
+                                Button {
                                     d.startInWorkspace(path: wsPath)
                                     composerFocused = true
                                 } label: {
@@ -306,6 +360,52 @@ struct Main: View {
                             ForEach(group.chats) { chat in
                                 sidebarChatRow(chat, showFolderSubtitle: false)
                             }
+                        }
+                    }
+
+                    // 1-Click Saved Routines Quick Section
+                    if !d.routines.isEmpty && d.searchQuery.isEmpty {
+                        HStack {
+                            Text("Routines")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button {
+                                d.knowledgeSheetTab = .routines
+                                d.showKnowledgeSheet = true
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Manage & schedule saved routines")
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.top, 12)
+                        .padding(.bottom, 3)
+
+                        ForEach(d.routines.prefix(4)) { routine in
+                            Button {
+                                d.runRoutine(routine)
+                            } label: {
+                                HStack(spacing: 7) {
+                                    Image(systemName: routine.icon)
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 14)
+                                    Text(routine.title)
+                                        .font(.system(size: 12))
+                                        .lineLimit(1)
+                                        .foregroundStyle(.primary.opacity(0.85))
+                                    Spacer(minLength: 2)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(d.running)
                         }
                     }
                 }
@@ -708,6 +808,16 @@ struct Main: View {
                 .fill(tierColor)
                 .frame(width: 7.5, height: 7.5)
             Menu {
+                Section("Smart Automatic Routing") {
+                    Button {
+                        d.selectedModel = SmartModelRouter.autoModelID
+                    } label: {
+                        HStack {
+                            if d.isUsingSmartAuto { Image(systemName: "checkmark") }
+                            Text("Auto (Smart Route)  [Picks Best Local/Cloud Model]")
+                        }
+                    }
+                }
                 Section("Private · On-Device (Nothing Leaves Your Mac)") {
                     if d.appleOnDeviceAvailability.isAvailable {
                         Button {
@@ -1207,6 +1317,43 @@ struct Main: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(copiedMessageID == msg.id ? Color.primary : Color.secondary)
 
+                Button {
+                    d.openInWritingCanvas(title: d.activeChat?.title ?? "Draft", markdown: msg.content)
+                } label: {
+                    Label("Canvas", systemImage: "doc.richtext")
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("Edit side-by-side in Writing Canvas, polish with AI, or export PDF")
+
+                Menu {
+                    Button {
+                        DocumentExportHelper.copyRichText(title: d.activeChat?.title ?? "LambDa", markdown: msg.content)
+                    } label: {
+                        Label("Copy Rich Text (for Mail & Notes)", systemImage: "doc.on.clipboard")
+                    }
+                    Button {
+                        Task {
+                            await DocumentExportHelper.exportPDF(title: d.activeChat?.title ?? "LambDa", markdown: msg.content)
+                        }
+                    } label: {
+                        Label("Export Clean PDF…", systemImage: "arrow.down.doc")
+                    }
+                    Button {
+                        DocumentExportHelper.printDocument(title: d.activeChat?.title ?? "LambDa", markdown: msg.content)
+                    } label: {
+                        Label("Print…", systemImage: "printer")
+                    }
+                } label: {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                        .font(.system(size: 11))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .foregroundStyle(.secondary)
+
                 if isLastAssistant && !d.running {
                     Button {
                         d.regenerateLast()
@@ -1475,7 +1622,7 @@ struct Main: View {
     // MARK: - Quiet Canvas Composer (Single + Menu · Clean Pill)
 
     private var hasComposerContextChips: Bool {
-        !d.attachments.isEmpty || d.reason || !d.settings.allowWebSearch
+        !d.attachments.isEmpty || d.reason || !d.settings.allowWebSearch || d.activeSpace != nil || !d.activeRAGDocuments.isEmpty
     }
 
     private var composerArea: some View {
@@ -1504,6 +1651,39 @@ struct Main: View {
                 .padding(.vertical, 6)
                 .background(Color.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.orange.opacity(0.25), lineWidth: 1))
+            }
+
+            if liveVoice.isActive {
+                HStack(spacing: 8) {
+                    Image(systemName: liveVoice.phase == .listening ? "waveform.circle.fill" : (liveVoice.phase == .speaking ? "speaker.wave.2.fill" : "brain"))
+                        .foregroundStyle(liveVoice.phase == .listening ? .red : .blue)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Live Voice Chat · \(liveVoice.phase.rawValue)")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text(liveVoice.liveTranscript.isEmpty ? liveVoice.statusMessage : liveVoice.liveTranscript)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    if liveVoice.phase == .speaking {
+                        Button("Interrupt") {
+                            liveVoice.interruptAndListen()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                    Button("End Voice") {
+                        liveVoice.stop()
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.red)
+                    .controlSize(.mini)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Color.blue.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.blue.opacity(0.28), lineWidth: 1))
             }
 
             if !voice.statusMessage.isEmpty && !voice.isListening {
@@ -1575,6 +1755,34 @@ struct Main: View {
                             }
                             .buttonStyle(.plain)
                             .help("Click to re-enable Web Research for local models")
+                        }
+
+                        if let sp = d.activeSpace {
+                            HStack(spacing: 4) {
+                                Image(systemName: sp.icon).font(.caption2).foregroundStyle(.blue)
+                                Text("Space: \(sp.name)").font(.system(size: 11, weight: .medium)).foregroundStyle(.blue)
+                                Button { d.assignSpaceToCurrentChat(nil) } label: {
+                                    Image(systemName: "xmark.circle.fill").font(.caption2).foregroundStyle(.blue.opacity(0.7))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.blue.opacity(0.10), in: Capsule())
+                        }
+
+                        ForEach(d.activeChat?.ragDocuments ?? []) { doc in
+                            HStack(spacing: 4) {
+                                Image(systemName: "doc.text.magnifyingglass").font(.caption2).foregroundStyle(.teal)
+                                Text("\(doc.name) · \(doc.pageCount)p").font(.system(size: 11, weight: .medium)).foregroundStyle(.teal)
+                                Button { d.removeRAGDocumentFromCurrentChat(docID: doc.id) } label: {
+                                    Image(systemName: "xmark.circle.fill").font(.caption2).foregroundStyle(.teal.opacity(0.7))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.teal.opacity(0.10), in: Capsule())
                         }
 
                         ForEach(d.attachments) { att in
@@ -1758,6 +1966,24 @@ struct Main: View {
                     Spacer(minLength: 4)
 
                     Button {
+                        voice.stop()
+                        speaker.stop()
+                        liveVoice.toggle { spoken in
+                            d.prompt = spoken
+                            d.send()
+                        }
+                    } label: {
+                        Image(systemName: liveVoice.isActive ? "waveform.circle.fill" : "waveform.circle")
+                            .font(.system(size: 14))
+                            .foregroundStyle(liveVoice.isActive ? .blue : .secondary)
+                            .frame(width: 26, height: 26)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(d.compareRunning)
+                    .help(liveVoice.isActive ? "Stop hands-free Live Voice Chat" : "Start hands-free Live Voice Chat")
+
+                    Button {
+                        liveVoice.stop()
                         voice.toggle(currentText: d.prompt) { updated in
                             d.prompt = updated
                         }
@@ -1876,6 +2102,26 @@ struct Main: View {
                 }
 
                 Spacer(minLength: 4)
+
+                // Live Context Fill Meter + 1-Click Compact when filling up
+                let ctx = d.activeContextUsage
+                if !isCompactWidth && (d.activeChat?.messages.count ?? 0) > 0 {
+                    let pct = Int((ctx.ratio * 100).rounded())
+                    let meterColor: Color = ctx.ratio >= 0.80 ? .orange : .secondary
+                    HStack(spacing: 4) {
+                        Text("\(String(format: "%.1f", Double(ctx.usedTokens) / 1000.0))K/\(ctx.maxTokens / 1000)K")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(meterColor)
+                        if ctx.ratio >= 0.65 && !d.running && (d.activeChat?.messages.count ?? 0) >= 4 {
+                            Button("Compact") {
+                                d.compactCurrentChat()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                    }
+                    .help("Estimated context usage (\(pct)% of \(ctx.maxTokens) tokens)")
+                }
 
                 Button {
                     d.modelManagerTab = d.isUsingCloudModel ? .freeOnline : .offline

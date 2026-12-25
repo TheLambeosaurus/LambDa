@@ -2,7 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION="4.1"
+VERSION="5.0"
+NOTARY_PROFILE="${NOTARY_PROFILE:-}"
 DIST_DIR="$(cd .. && pwd)/Dist"
 STAGE_DIR="$(mktemp -d)"
 DMG_RW="$STAGE_DIR/LambDa-rw.dmg"
@@ -34,8 +35,8 @@ if [ -f "Assets/DMGBackground.png" ]; then
 fi
 
 cat >"$CONTENT_DIR/How to Install.txt" <<'EOF'
-LambDa 4.1 — Inline Picture Studio, Rich Visual Chat & Live Browser for macOS!
-==============================================================================
+LambDa 5.0 — Complete Everyday Family & Pro Coding Suite for macOS & iPhone!
+============================================================================
 
 REQUIREMENTS
 - macOS 14.0 (Sonoma) or newer (Apple Silicon or Intel Mac)
@@ -133,6 +134,14 @@ hdiutil detach "$MOUNT_POINT" >/dev/null
 
 hdiutil convert "$DMG_RW" -format UDZO -imagekey zlib-level=9 -o "$DMG_FINAL" >/dev/null
 ditto -c -k --sequesterRsrc --keepParent "$STAGE_DIR/LambDa.app" "$ZIP_FINAL"
+
+if [ -n "$NOTARY_PROFILE" ] && [ "${SIGN_IDENTITY:--}" != "-" ]; then
+    echo "Signing & notarizing DMG with profile $NOTARY_PROFILE..."
+    codesign --force --sign "$SIGN_IDENTITY" --timestamp "$DMG_FINAL"
+    xcrun notarytool submit "$DMG_FINAL" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun stapler staple "$DMG_FINAL"
+    xcrun notarytool submit "$ZIP_FINAL" --keychain-profile "$NOTARY_PROFILE" --wait
+fi
 
 echo "Packaged LambDa ${VERSION}:"
 ls -lh "$DMG_FINAL" "$ZIP_FINAL"

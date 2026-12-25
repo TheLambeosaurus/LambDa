@@ -25,6 +25,8 @@ import AudioToolbox
     @Published var providerError: [IOSProviderID: String] = [:]
     @Published var showSetup = false
     @Published var searchQuery = ""
+    @Published var memories: [MemoryItem] = []
+    @Published var syncStatus = ""
 
     private var activeTask: Task<Void, Never>? = nil
 
@@ -99,6 +101,7 @@ import AudioToolbox
         chats = IOSStorage.loadChatsWithBackupRecovery()
         currentChatID = chats[0].id
         keys = IOSStorage.loadKeys()
+        memories = IOSStorage.loadMemories()
         appleOnDeviceAvailability = IOSAppleOnDeviceEngine.checkAvailability()
         if availableModels.first(where: { $0.id == settings.selectedModelID }) == nil,
            let first = availableModels.first {
@@ -166,6 +169,52 @@ import AudioToolbox
         guard let i = chats.firstIndex(where: { $0.id == id }) else { return }
         chats[i].isPinned.toggle()
         saveChats()
+    }
+
+    func addMemory(_ text: String, category: MemoryCategory = .preference) {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        memories.insert(MemoryItem(text: clean, category: category), at: 0)
+        IOSStorage.saveMemories(memories)
+    }
+
+    func deleteMemory(id: UUID) {
+        memories.removeAll { $0.id == id }
+        IOSStorage.saveMemories(memories)
+    }
+
+    func attachDocumentURL(_ url: URL) {
+        if let indexed = IOSDocumentImporter.importDocument(from: url) {
+            var docs = chats[currentIndex].ragDocuments ?? []
+            docs.removeAll { $0.name == indexed.name }
+            docs.append(indexed)
+            chats[currentIndex].ragDocuments = docs
+            saveChats()
+        } else {
+            errorMessage = "Could not read text from \(url.lastPathComponent)."
+        }
+    }
+
+    func removeRAGDocument(id: UUID) {
+        chats[currentIndex].ragDocuments?.removeAll { $0.id == id }
+        saveChats()
+    }
+
+    func syncWithMacFile(_ url: URL) {
+        do {
+            let merged = try IOSSyncBridge.syncWithFileURL(url, localChats: chats, localMemories: memories)
+            chats = merged.chats
+            memories = merged.memories
+            if currentChatID == nil || !chats.contains(where: { $0.id == currentChatID }) {
+                currentChatID = chats.first?.id
+            }
+            saveChats()
+            IOSStorage.saveMemories(memories)
+            let stamp = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short)
+            syncStatus = merged.importedCount > 0 ? "Synced \(merged.importedCount) update(s) · \(stamp)" : "Up to date · \(stamp)"
+        } catch {
+            syncStatus = "Sync failed: \(error.localizedDescription)"
+        }
     }
 
     // MARK: - Provider & Home Mac Discovery
@@ -372,21 +421,29 @@ import AudioToolbox
         let targetChatID = chat.id
         let mode = settings.appMode
         let apiKey = keys[model.provider] ?? ""
+        let geminiKey = keys[.gemini]
         let ollamaURL = normalizedHomeMacURL(settings.homeMacOllamaURL)
         let webEnabled = settings.allowWebSearch
+        let chatRAGDocs = chat.ragDocuments ?? []
 
         activeTask = Task {
             var usedSources: [IOSWebSource] = []
+            var genImageB64: String? = nil
+            var genImageTitle: String? = nil
+            var genImageSource: String? = nil
 
             defer {
                 let finalContent = draft.trimmingCharacters(in: .whitespacesAndNewlines)
                 let finalThink = liveThinking.trimmingCharacters(in: .whitespacesAndNewlines)
                 if let targetIdx = chats.firstIndex(where: { $0.id == targetChatID }) {
-                    if !finalContent.isEmpty {
+                    if !finalContent.isEmpty || genImageB64 != nil {
                         let reply = IOSMessage(
                             role: "assistant",
                             content: finalContent + (Task.isCancelled ? "\n\n[Stopped]" : ""),
                             thinking: finalThink.isEmpty ? nil : finalThink,
+                            generatedImageBase64: genImageB64,
+                            generatedImageTitle: genImageTitle,
+                            generatedImageSource: genImageSource,
                             modelLabel: model.provider == .appleOnDevice ? "Apple On-Device · Private" : "\(model.displayName) · \(model.provider.shortName)",
                             sources: usedSources.isEmpty ? nil : usedSources
                         )
@@ -413,8 +470,34 @@ import AudioToolbox
             }
 
             do {
+                // Direct Inline Picture Studio on iPhone (Apple ImagePlayground -> Gemini -> Pollinations -> Offline SVG!)
+                if imageBase64 == nil, let drawReq = SharedVisualCore.detectDrawingRequest(in: finalText) {
+                    liveStatus = "Drawing picture…"
+                    if let generated = await IOSImageGenerator.generate(prompt: drawReq, geminiAPIKey: geminiKey, allowWeb: webEnabled) {
+                        genImageB64 = generated.imageData.base64EncodedString()
+                        genImageTitle = generated.title
+                        genImageSource = generated.sourceLabel
+                        draft = "Here is your picture!"
+                        return
+                    }
+                }
+
                 var effectiveHistory = history
-                if webEnabled && imageBase64 == nil && IOSWebResearch.shouldAutoSearch(prompt: finalText) {
+                // Offline BM25 RAG retrieval over any long PDFs/CSVs attached to this chat
+                if !chatRAGDocs.isEmpty, var last = effectiveHistory.last {
+                    let hits = DocumentRAG.search(query: finalText, in: chatRAGDocs, topK: 5, maxTotalChars: model.provider == .appleOnDevice ? 2200 : 5800)
+                    let block = DocumentRAG.formatContextBlock(hits: hits)
+                    if !block.isEmpty {
+                        last.content += "\n\n" + block
+                        effectiveHistory[effectiveHistory.count - 1] = last
+                    }
+                }
+                // If user asked to draw while offline/rate-limited, instruct model to output clean colorful ```svg!
+                if imageBase64 == nil && SharedVisualCore.detectDrawingRequest(in: finalText) != nil, var last = effectiveHistory.last {
+                    last.content += "\n\n[LambDa Picture Studio (Offline): Output a complete, colorful ```svg fenced block with viewBox=\"0 0 640 480\", gradients, and layered shapes so LambDa displays your picture right inside chat. Never output Python code.]"
+                    effectiveHistory[effectiveHistory.count - 1] = last
+                }
+                if webEnabled && imageBase64 == nil && SharedVisualCore.detectDrawingRequest(in: finalText) == nil && IOSWebResearch.shouldAutoSearch(prompt: finalText) {
                     liveStatus = finalText.contains("https://") ? "Reading link…" : "Searching public web…"
                     let cap = model.provider == .appleOnDevice ? 2000 : 5200
                     let excerpts = await IOSWebResearch.research(prompt: finalText, maxTotalChars: cap)
@@ -452,12 +535,20 @@ import AudioToolbox
 
     private func systemPrompt(for mode: IOSAppMode) -> String {
         let today = Date.now.formatted(date: .long, time: .omitted)
+        var base: String
         switch mode {
         case .everyday:
-            return "You are LambDa, a warm, helpful, clear everyday AI assistant on iPhone. Today is \(today). Give friendly, practical, easy-to-read answers without unnecessary jargon."
+            base = "You are LambDa, a warm, helpful, clear everyday AI assistant on iPhone. Today is \(today). Give friendly, practical, easy-to-read answers without unnecessary jargon."
         case .code:
-            return "You are LambDa, a sharp software engineering assistant on iPhone. Today is \(today). Give concise, accurate technical answers and clean Markdown code blocks."
+            base = "You are LambDa, a sharp software engineering assistant on iPhone. Today is \(today). Give concise, accurate technical answers and clean Markdown code blocks."
         }
+        base += " Rich inline elements supported in chat: ```mermaid diagrams, ```chart JSON (bar/line/pie/donut), ```svg illustrations (never output Python turtle code when asked to draw!), > [!TIP|NOTE|WARNING] callouts, $$ math, and - [x] checklists."
+        let enabledMem = memories.filter(\.isEnabled)
+        if !enabledMem.isEmpty {
+            let memList = enabledMem.prefix(12).map { "- \($0.text)" }.joined(separator: "\n")
+            base += "\n\nSaved local user preferences:\n\(memList)"
+        }
+        return base
     }
 
     private func streamOpenAICompat(model: IOSModelOption, apiKey: String, history: [IOSMessage], mode: IOSAppMode) async throws {

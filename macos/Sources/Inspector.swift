@@ -77,6 +77,7 @@ struct InspectorPane: View {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 3) {
                         tabButton(.browser, icon: "safari", badge: browserAttentionBadge, compact: false)
+                        tabButton(.canvas, icon: "doc.richtext", badge: 0, compact: false)
                         tabButton(.output, icon: "doc.text", badge: artifactCount, compact: false)
                         tabButton(.changes, icon: "plusminus", badge: desk.gitChanges.count, compact: false)
                         tabButton(.files, icon: "folder", badge: desk.workspaceFiles.count, compact: false)
@@ -86,6 +87,7 @@ struct InspectorPane: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 3) {
                             tabButton(.browser, icon: "safari", badge: browserAttentionBadge, compact: true)
+                            tabButton(.canvas, icon: "doc.richtext", badge: 0, compact: true)
                             tabButton(.output, icon: "doc.text", badge: artifactCount, compact: true)
                             tabButton(.changes, icon: "plusminus", badge: desk.gitChanges.count, compact: true)
                             tabButton(.files, icon: "folder", badge: desk.workspaceFiles.count, compact: true)
@@ -127,6 +129,8 @@ struct InspectorPane: View {
                             desk.cancelCurrentJob()
                         }
                     )
+                case .canvas:
+                    WritingCanvasView(desk: desk)
                 case .output:
                     outputTabView
                 case .changes:
@@ -674,6 +678,30 @@ struct InspectorPane: View {
                             .background(Color.primary.opacity(0.07), in: Capsule())
                     }
                     Spacer()
+                    if desk.activeChat?.worktreeBasePath == nil {
+                        Button {
+                            desk.startIsolatedWorktreeThread()
+                        } label: {
+                            Label("Worktree", systemImage: "arrow.triangle.branch")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Start an isolated git worktree branch for parallel coding")
+                    } else {
+                        Button("Remove Worktree", role: .destructive) {
+                            desk.removeCurrentWorktree()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    if desk.githubAvailable && !desk.running {
+                        Button("PR") {
+                            desk.askToCreateGitHubPR()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Draft & create a GitHub Pull Request")
+                    }
                     if !desk.gitChanges.isEmpty && !desk.running {
                         Button("Review") {
                             desk.prompt = "Inspect the current git diff in this workspace and review every change for bugs or edge cases."
@@ -688,10 +716,58 @@ struct InspectorPane: View {
                         Image(systemName: "arrow.clockwise")
                     }
                     .buttonStyle(.plain)
-                    .help("Refresh git status")
+                    .help("Refresh git status & GitHub PRs")
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
+
+                // GitHub PRs & CI Runs Strip (when gh CLI is authenticated in this repo)
+                if desk.githubAvailable && (!desk.githubPRs.isEmpty || !desk.githubRuns.isEmpty) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(desk.githubPRs) { pr in
+                                Button {
+                                    desk.reviewGitHubPR(pr)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "arrow.triangle.pull").font(.caption2).foregroundStyle(.purple)
+                                        Text("PR #\(pr.number): \(pr.title.prefix(26))")
+                                            .font(.system(size: 10.5, weight: .medium))
+                                            .lineLimit(1)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3.5)
+                                    .background(Color.purple.opacity(0.10), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .help("Inspect & review PR #\(pr.number) comments in chat")
+                            }
+                            ForEach(desk.githubRuns) { run in
+                                let failed = run.conclusion.lowercased() == "failure"
+                                Button {
+                                    if failed { desk.diagnoseFailedCIRun(run) }
+                                    else if let u = URL(string: run.url) { desk.openURLInBrowser(u) }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: failed ? "xmark.circle.fill" : "checkmark.circle.fill")
+                                            .font(.caption2)
+                                            .foregroundStyle(failed ? .red : .green)
+                                        Text("CI: \(run.name.prefix(22))")
+                                            .font(.system(size: 10.5, weight: .medium))
+                                            .lineLimit(1)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3.5)
+                                    .background((failed ? Color.red : Color.green).opacity(0.10), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .help(failed ? "Fetch failing CI logs and diagnose in chat" : "Open CI run in Browser")
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 7)
+                    }
+                }
 
                 Divider()
 
@@ -750,7 +826,12 @@ struct InspectorPane: View {
                                 .padding(.vertical, 6)
                                 .background(Color.primary.opacity(0.04))
                                 Divider()
-                                UnifiedDiffView(diff: chosen.diff)
+                                HunkInteractiveDiffView(
+                                    rawDiff: chosen.diff,
+                                    canStageOrRevert: !chosen.statusCode.contains("?"),
+                                    onStageHunk: { patch in desk.stageSingleDiffHunk(patch: patch) },
+                                    onRevertHunk: { patch in desk.revertSingleDiffHunk(patch: patch) }
+                                )
                             }
                             .frame(minHeight: 160)
                         }
@@ -1528,6 +1609,83 @@ struct StatefulTerminalPane: View {
             }
             .padding(10)
             .background(Color.primary.opacity(0.04))
+        }
+    }
+}
+
+
+// MARK: - Hunk-by-Hunk Interactive Diff Review (Stage or Revert Individual Hunks!)
+
+struct HunkInteractiveDiffView: View {
+    let rawDiff: String
+    let canStageOrRevert: Bool
+    var onStageHunk: ((String) -> Void)? = nil
+    var onRevertHunk: ((String) -> Void)? = nil
+
+    var body: some View {
+        let parsed = DiffHunkParser.parse(rawDiff)
+        if parsed.hunks.isEmpty || !canStageOrRevert {
+            UnifiedDiffView(diff: rawDiff)
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(parsed.hunks) { hunk in
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(spacing: 8) {
+                                Text(hunk.header)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                Spacer()
+                                if hunk.addedCount > 0 {
+                                    Text("+\(hunk.addedCount)").font(.system(size: 10, design: .monospaced)).foregroundStyle(.green)
+                                }
+                                if hunk.removedCount > 0 {
+                                    Text("-\(hunk.removedCount)").font(.system(size: 10, design: .monospaced)).foregroundStyle(.red)
+                                }
+                                Button("Stage") {
+                                    onStageHunk?(parsed.patchForSingleHunk(hunk))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .help("Stage only this hunk (git apply --cached)")
+
+                                Button("Revert", role: .destructive) {
+                                    onRevertHunk?(parsed.patchForSingleHunk(hunk))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .help("Revert only this hunk from the file")
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(CodexTheme.subtleHover)
+
+                            Divider().opacity(0.5)
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    ForEach(Array(hunk.lines.enumerated()), id: \.offset) { _, line in
+                                        let isAdd = line.hasPrefix("+")
+                                        let isRem = line.hasPrefix("-")
+                                        Text(verbatim: line)
+                                            .font(.system(size: 11.5, design: .monospaced))
+                                            .foregroundStyle(isAdd ? Color.green : (isRem ? Color.red : Color.primary.opacity(0.82)))
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 1)
+                                            .background(isAdd ? Color.green.opacity(0.11) : (isRem ? Color.red.opacity(0.11) : Color.clear))
+                                    }
+                                }
+                                .padding(.vertical, 4)
+                            }
+                        }
+                        .background(CodexTheme.cardBg, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(CodexTheme.border, lineWidth: 1))
+                    }
+                }
+                .padding(10)
+            }
         }
     }
 }

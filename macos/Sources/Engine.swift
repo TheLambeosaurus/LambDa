@@ -262,6 +262,7 @@ struct PendingToolApproval: Identifiable {
 
 enum InspectorTab: String, CaseIterable, Identifiable {
     case browser = "Browser"
+    case canvas = "Canvas"
     case output = "Output"
     case changes = "Diff"
     case files = "Files"
@@ -428,6 +429,24 @@ struct ChatRunState {
     @Published var updateResult: UpdateCheckResult? = nil
     @Published var checkingUpdates: Bool = false
     @Published var updateError: String = ""
+    @Published var installingUpdate: Bool = false
+    @Published var updateInstallStatus: String = ""
+
+    // LambDa 5.0: Local Memory, Spaces, Routines, Writing Canvas, GitHub & Sync
+    @Published var memories: [MemoryItem] = []
+    @Published var spaces: [SpaceCollection] = []
+    @Published var routines: [SavedRoutine] = SavedRoutine.starterRoutines
+    @Published var showKnowledgeSheet = false
+    @Published var knowledgeSheetTab: KnowledgeSheetTab = .memory
+    @Published var canvasTitle: String = "Draft"
+    @Published var canvasContent: String = ""
+    @Published var canvasRewriting: Bool = false
+    @Published var githubPRs: [GitHubPRSummary] = []
+    @Published var githubRuns: [GitHubRunSummary] = []
+    @Published var githubAvailable: Bool = false
+    @Published var syncStatusMessage: String = ""
+    @Published var lastAutoRoutedReason: String = ""
+    private var routineSchedulerTask: Task<Void, Never>? = nil
     @Published var inspectorTab: InspectorTab = .browser
     @Published var selectedArtifactID: String? = nil
     @Published var previewedWorkspaceFile: (path: String, content: String, language: String)? = nil
@@ -605,6 +624,7 @@ struct ChatRunState {
     }
 
     var activeModelCapabilities: Set<String> {
+        if isUsingSmartAuto { return ["completion", "vision", "tools", "thinking"] }
         if isUsingAppleOnDevice { return ["completion"] }
         if let cm = activeCloudModel { return cm.capabilities }
         return activeInstalledModel?.capabilities ?? OllamaClient.inferCapabilities(for: settings.selectedModel)
@@ -615,6 +635,7 @@ struct ChatRunState {
     var activeModelSupportsThinking: Bool { activeModelCapabilities.contains("thinking") }
 
     var activeModelDisplayName: String {
+        if isUsingSmartAuto { return "Auto (Smart)" }
         if isUsingAppleOnDevice { return AppleOnDeviceEngine.displayName }
         if let cm = activeCloudModel { return cm.displayName }
         if let m = activeInstalledModel { return m.displayName }
@@ -693,6 +714,9 @@ struct ChatRunState {
         ]
         #else
         mcpServers = MCPConfigStore.load()
+        memories = KnowledgeStore.loadMemories()
+        spaces = KnowledgeStore.loadSpaces()
+        routines = KnowledgeStore.loadRoutines()
         ollamaInstalledLocally = OllamaClient.detectOllamaInstallation() != nil
         Task {
             // Load Keychain keys off the main thread so startup never stalls on securityd IPC
@@ -702,8 +726,19 @@ struct ChatRunState {
             self.providerKeys = loadedKeys
             await refreshModels()
             await refreshOpenRouterFreeCatalog()
+            syncBonjourAdvertisement()
+            if settings.enableiCloudSync && LambDaICloudSync.isAvailable {
+                syncWithiCloudNow()
+            }
             if !mcpServers.isEmpty {
                 await reloadMCPServers()
+            }
+        }
+        routineSchedulerTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                guard !Task.isCancelled else { break }
+                self?.checkDueScheduledRoutines()
             }
         }
         #endif
@@ -1168,6 +1203,7 @@ struct ChatRunState {
         workspaceFiles = files
         projectRules = rules
         repoMap = map
+        await refreshGitHubStatus()
     }
 
     // MARK: - Right-Pane Mini-IDE Save & Ask-About-Selection
@@ -1309,7 +1345,7 @@ struct ChatRunState {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = true
-        panel.allowedContentTypes = [.plainText, .pdf, .image, .json, .commaSeparatedText, .sourceCode, .xml, .yaml, .folder]
+        panel.allowedContentTypes = [.plainText, .pdf, .image, .json, .commaSeparatedText, .sourceCode, .xml, .yaml, .rtf, .folder, UTType(filenameExtension: "docx") ?? .data]
         guard panel.runModal() == .OK else { return }
         for url in panel.urls {
             handleDroppedOrPickedURL(url)
@@ -1327,22 +1363,45 @@ struct ChatRunState {
 
     func loadFile(_ u: URL, relativePath: String? = nil) {
         problem = ""
-        guard let size = try? u.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 30_000_000 else {
-            problem = "Select a readable file up to 30 MB."
+        guard let size = try? u.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 50_000_000 else {
+            problem = "Select a readable file up to 50 MB."
             return
         }
-        if u.pathExtension.lowercased() != "pdf", let im = NSImage(contentsOf: u), im.size.width > 0, im.size.height > 0 {
+        let ext = u.pathExtension.lowercased()
+        if ext != "pdf" && ext != "docx" && ext != "rtf", let im = NSImage(contentsOf: u), im.size.width > 0, im.size.height > 0 {
             attachImage(im, name: u.lastPathComponent)
             return
         }
-        let text = u.pathExtension.lowercased() == "pdf"
+        // Automatically index .docx, .rtf, or large PDFs/CSVs/manuals locally with BM25 RAG (zero truncation, 100% offline!)
+        if ext == "docx" || ext == "rtf" {
+            if let indexed = DocumentImporter.importDocument(from: u), !chats.isEmpty {
+                var list = chats[index].ragDocuments ?? []
+                list.removeAll { $0.name == indexed.name }
+                list.append(indexed)
+                chats[index].ragDocuments = list
+                save()
+                return
+            }
+            problem = "Could not extract text from \(u.lastPathComponent)."
+            return
+        }
+
+        let text = ext == "pdf"
             ? PDFDocument(url: u)?.string
             : (try? String(contentsOf: u, encoding: .utf8))
         guard let text, !text.isEmpty else {
             problem = "This file has no readable text. Try an image or text file."
             return
         }
-        guard text.utf8.count < maxSingleFileBytes else {
+        if text.utf8.count >= maxSingleFileBytes {
+            if let indexed = DocumentImporter.importDocument(from: u), !chats.isEmpty {
+                var list = chats[index].ragDocuments ?? []
+                list.removeAll { $0.name == indexed.name }
+                list.append(indexed)
+                chats[index].ragDocuments = list
+                save()
+                return
+            }
             let kb = maxSingleFileBytes / 1000
             problem = "Choose a shorter excerpt (under \(kb) KB of text), or attach the folder as a Workspace so the agent can read sections on demand."
             return
@@ -1429,6 +1488,7 @@ struct ChatRunState {
                 tools[tIdx].status = .reverted
                 chats[index].messages[mIdx].toolCalls = tools
                 save()
+                triggerAutoSyncIfEnabled()
                 Task { await refreshWorkspaceState() }
             } catch {
                 problem = "Revert failed: \(error.localizedDescription)"
@@ -1793,6 +1853,8 @@ struct ChatRunState {
     }
 
     func clearCompare() {
+        routineSchedulerTask?.cancel()
+        BonjourOllamaBroadcaster.shared.stop()
         compareJob?.cancel()
         compareJob = nil
         compareRunning = false
@@ -1985,6 +2047,25 @@ struct ChatRunState {
             }
             prompt = ""
             return true
+        case "/canvas":
+            inspectorTab = .canvas
+            settings.showRightPane = true
+            prompt = ""
+            return true
+        case "/remember":
+            guard !arg.isEmpty else {
+                knowledgeSheetTab = .memory
+                showKnowledgeSheet = true
+                prompt = ""
+                return true
+            }
+            addMemory(arg, category: .preference)
+            prompt = ""
+            return true
+        case "/worktree":
+            prompt = ""
+            startIsolatedWorktreeThread()
+            return true
         case "/web", "/search":
             guard !arg.isEmpty else {
                 settings.allowWebSearch.toggle()
@@ -2046,6 +2127,8 @@ struct ChatRunState {
             activeRuns[chatID]?.job?.cancel()
         }
         activeRuns.removeAll()
+        routineSchedulerTask?.cancel()
+        BonjourOllamaBroadcaster.shared.stop()
         compareJob?.cancel()
         try? FileManager.default.removeItem(at: lease)
         terminal.interrupt()
@@ -2101,11 +2184,35 @@ struct ChatRunState {
         problem = ""
         problemsByChat[targetChatID] = nil
 
-        let modelName = settings.selectedModel
-        let useAppleOnDevice = isUsingAppleOnDevice
-        let cloudSel = activeCloudSelection
+        // Resolve Smart Auto routing if selected
+        var resolvedModelName = settings.selectedModel
+        if isUsingSmartAuto {
+            let estTok = ContextBudget.estimateTokens(finalPrompt) + totalAttachmentBytes / 3
+            let picked = SmartModelRouter.chooseModel(
+                prompt: finalPrompt,
+                hasImages: attached.contains(where: { $0.image != nil }),
+                hasWorkspace: activeWorkspaceURL != nil,
+                estimatedPromptTokens: estTok,
+                prefersCodeMode: settings.experienceMode == .code,
+                allowCloudFallback: settings.allowWebSearch,
+                candidates: buildRoutingCandidates()
+            )
+            resolvedModelName = picked?.modelID ?? installedModels.first?.name ?? AppleOnDeviceEngine.modelID
+            lastAutoRoutedReason = picked?.reason ?? ""
+        } else {
+            lastAutoRoutedReason = ""
+        }
+
+        let modelName = resolvedModelName
+        let useAppleOnDevice = (modelName == AppleOnDeviceEngine.modelID)
+        let cloudSel = CloudModel.parseSelectionID(modelName)
         let cloudAPIKey = cloudSel.flatMap { providerKeys[$0.provider] } ?? ""
-        let modelCaps = activeModelCapabilities
+        let modelCaps: Set<String> = {
+            if useAppleOnDevice { return ["completion"] }
+            if let cm = configuredCloudModels.first(where: { $0.id == modelName }) { return cm.capabilities }
+            if let im = installedModels.first(where: { $0.name == modelName }) { return im.capabilities }
+            return OllamaClient.inferCapabilities(for: modelName)
+        }()
         let isFast = (modelName == "qwen3:4b")
         let useReason = reason
         let workspaceRoot = activeWorkspaceURL
@@ -2142,7 +2249,7 @@ struct ChatRunState {
         let maxContextTokens = useAppleOnDevice ? 3_500 : (cloudSel != nil ? 48_000 : effectiveCtxLen)
         let maxOut = useAppleOnDevice ? min(settings.maxTokens, 1600) : (cloudSel != nil ? max(settings.maxTokens, 4096) : (useReason ? max(settings.maxTokens, 3072) : max(settings.maxTokens, 2048)))
         let temp = (online && isFast) ? 0.05 : settings.temperature.value
-        let displayLabel = activeModelDisplayName
+        let displayLabel = displayName(forModelID: modelName)
         let usesLocalOllama = (cloudSel == nil && !useAppleOnDevice)
 
         let initialStatus = (online || autoFetchPastedURLs)
@@ -2275,6 +2382,7 @@ struct ChatRunState {
                 }
 
                 save()
+                triggerAutoSyncIfEnabled()
                 Task {
                     await refreshWorkspaceState()
                     runningModels = await OllamaClient.listRunning(baseURL: baseURL)
@@ -2645,6 +2753,17 @@ struct ChatRunState {
                                     activeRuns[targetChatID]?.liveTools[toolIndex] = activity
                                 }
                                 res = await browser.waitForUserInBrowser(message: msg)
+                            case "browser_new_tab":
+                                let targetURL = (rawCall.arguments["url"] as? String) ?? ""
+                                setRunStatus("Opening new tab: \(URL(string: targetURL)?.host() ?? "website")…")
+                                let r = await browser.openNewTabForAgent(url: targetURL)
+                                res = (r.ok, r.output, r.summary)
+                            case "browser_switch_tab":
+                                let tabNum = intArg("tab_number") ?? 1
+                                setRunStatus("Switching to Browser Tab #\(tabNum)…")
+                                res = await browser.switchTabForAgent(tabNumber: tabNum)
+                            case "browser_list_tabs":
+                                res = browser.listTabsForAgent()
                             default:
                                 res = (false, "Unknown browser tool: \(rawCall.name)", "Unknown browser tool")
                             }
@@ -3048,6 +3167,27 @@ struct ChatRunState {
             sysPrompt += "\n\nUser custom instructions:\n\(trimmedCustom)"
         }
 
+        // Inject enabled local Memories & active Space instructions (100% private on device)
+        let enabledMemories = memories.filter(\.isEnabled)
+        if !enabledMemories.isEmpty && pages.isEmpty {
+            let memLines = enabledMemories.prefix(20).map { "- [\($0.category.rawValue)] \($0.text)" }.joined(separator: "\n")
+            sysPrompt += "\n\nSaved Local User Memories (respect these preferences naturally):\n\(memLines)"
+        }
+        if let sp = activeSpace, pages.isEmpty {
+            sysPrompt += "\n\nActive Space: \"\(sp.name)\""
+            if !sp.instructions.isEmpty {
+                sysPrompt += "\nSpace instructions: \(sp.instructions)"
+            }
+        }
+
+        // Local Offline BM25 Document RAG: retrieve page-cited excerpts for any long PDFs/DOCX/CSVs attached to this chat or Space
+        let ragDocs = activeRAGDocuments
+        var ragContextForLatestTurn = ""
+        if !ragDocs.isEmpty, let latestQ = messages.last(where: { $0.role == "user" })?.content {
+            let hits = DocumentRAG.search(query: latestQ, in: ragDocs, topK: 6, maxTotalChars: min(7500, maxContextTokens * 2))
+            ragContextForLatestTurn = DocumentRAG.formatContextBlock(hits: hits)
+        }
+
         // Token-aware budget: strictly reserve system prompt + tool schemas + model reply budget
         let sysTokens = ContextBudget.estimateTokens(sysPrompt) + 12
         let schemaTokens = ContextBudget.estimateSchemaTokens(toolSchemas)
@@ -3062,6 +3202,9 @@ struct ChatRunState {
                 for (n, page) in pages.enumerated() {
                     text += "\n\nSource [\(n + 1)] \(page.title)\n" + page.text
                 }
+            }
+            if i == 0 && !ragContextForLatestTurn.isEmpty {
+                text += "\n\n" + ragContextForLatestTurn
             }
             let images = i == 0 ? (msg.attachments?.compactMap(\.resolvedImageBase64) ?? []) : []
             let msgTokens = ContextBudget.estimateTokens(text) + images.count * 512 + 8

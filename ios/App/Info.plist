@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>4.1</string>
+	<string>5.0</string>
 	<key>CFBundleVersion</key>
-	<string>9</string>
+	<string>10</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSAppTransportSecurity</key>
@@ -30,7 +30,14 @@
 	<key>NSCameraUsageDescription</key>
 	<string>LambDa uses your camera so you can snap a photo of recipes, signs, or notes to ask questions about them.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>LambDa optionally connects over your home Wi-Fi to a Mac running Ollama.</string>
+	<string>LambDa discovers and connects over your home Wi-Fi to your Mac running Ollama.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_lambda-ollama._tcp</string>
+		<string>_ollama._tcp</string>
+	</array>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>LambDa saves pictures you draw directly to your Photos library when you tap Save.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>LambDa uses your microphone for hands-free voice dictation.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

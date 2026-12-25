@@ -26,7 +26,12 @@ Designed to serve both **everyday family use** (calm Everyday Mode, large readab
 cd macos
 ./package-dmg.sh
 ```
-Outputs `Dist/LambDa-4.1.dmg`, `Dist/LambDa-4.1.zip`, and installs `~/Applications/LambDa.app`.
+Outputs `Dist/LambDa-5.0.dmg`, `Dist/LambDa-5.0.zip`, and installs `~/Applications/LambDa.app`.
+
+To sign and notarize with an Apple Developer ID certificate for zero Gatekeeper warnings when sharing with friends:
+```bash
+SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" NOTARY_PROFILE="lambda-notary" ./package-dmg.sh
+```
 
 ### iPhone / iPad
 Open `ios/LambDa.xcodeproj` in Xcode (see [`ios/Install on iPhone.md`](ios/Install%20on%20iPhone.md)).

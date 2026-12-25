@@ -1,6 +1,7 @@
 import SwiftUI
 import PhotosUI
 import UIKit
+import UniformTypeIdentifiers
 
 @main struct LambDaIOSApp: App {
     @StateObject private var store = LambDaStore()
@@ -19,6 +20,7 @@ struct IOSChatRootView: View {
     @StateObject private var voice = IOSVoiceController()
     @State private var showHistory = false
     @State private var showCamera = false
+    @State private var showDocPicker = false
     @State private var photoPickerItem: PhotosPickerItem? = nil
     @State private var copiedMessageID: UUID? = nil
     @FocusState private var composerFocused: Bool
@@ -75,6 +77,11 @@ struct IOSChatRootView: View {
             .sheet(isPresented: $showCamera) {
                 IOSCameraPicker { image in
                     store.attachImage(image)
+                }
+            }
+            .fileImporter(isPresented: $showDocPicker, allowedContentTypes: [.pdf, .plainText, .commaSeparatedText, .json], allowsMultipleSelection: false) { result in
+                if case .success(let urls) = result, let first = urls.first {
+                    store.attachDocumentURL(first)
                 }
             }
             .onChange(of: photoPickerItem) {
@@ -256,10 +263,10 @@ struct IOSChatRootView: View {
             }
 
             let starters: [(String, String, String)] = store.settings.appMode == .everyday ? [
+                ("Draw a parrot", "paintbrush.pointed.fill", "Draw a colorful parrot sitting on a tropical branch"),
                 ("Write a kind message", "envelope.fill", "Help me write a warm, thoughtful message about "),
                 ("Dinner from my fridge", "fork.knife", "Suggest an easy, tasty dinner recipe using: "),
-                ("Explain simply", "lightbulb.fill", "Explain this clearly in simple everyday terms: "),
-                ("Plan a fun day", "sun.max.fill", "Help me plan a relaxed, fun weekend day for ")
+                ("Explain simply", "lightbulb.fill", "Explain this clearly in simple everyday terms: ")
             ] : [
                 ("Explain code", "chevron.left.forwardslash.chevron.right", "Explain how this code works:\n\n"),
                 ("Fix a bug", "ant.fill", "Help me find and fix the bug here:\n\n"),
@@ -358,7 +365,17 @@ struct IOSChatRootView: View {
                     }
                 }
 
-                IOSMarkdownView(text: msg.content, fontSize: bodyFontSize)
+                if let genB64 = msg.generatedImageBase64, !genB64.isEmpty {
+                    IOSGeneratedImageCard(
+                        base64: genB64,
+                        title: msg.generatedImageTitle ?? "Picture",
+                        sourceLabel: msg.generatedImageSource ?? "LambDa"
+                    )
+                }
+
+                if !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    IOSMarkdownView(text: msg.content, fontSize: bodyFontSize)
+                }
 
                 // Friendly big-tap action row: Listen, Copy, Share, Regenerate
                 HStack(spacing: 16) {
@@ -464,6 +481,43 @@ struct IOSChatRootView: View {
                     .padding(.horizontal, 14)
             }
 
+            if voice.isLiveVoiceActive {
+                HStack(spacing: 8) {
+                    Image(systemName: "waveform.circle.fill").foregroundStyle(.teal)
+                    Text("Live Voice · \(voice.liveVoicePhase)")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Button("End") { voice.stopLiveVoice() }
+                        .font(.caption.bold())
+                        .buttonStyle(.bordered)
+                        .tint(.red)
+                        .controlSize(.mini)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(Color.teal.opacity(0.10))
+            }
+
+            if let docs = store.currentChat.ragDocuments, !docs.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(docs) { doc in
+                            HStack(spacing: 4) {
+                                Image(systemName: "doc.text.magnifyingglass").font(.caption2).foregroundStyle(.teal)
+                                Text("\(doc.name) (\(doc.pageCount)p)").font(.caption2.weight(.medium))
+                                Button { store.removeRAGDocument(id: doc.id) } label: {
+                                    Image(systemName: "xmark.circle.fill").font(.caption2).foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.teal.opacity(0.12), in: Capsule())
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                }
+            }
+
             if let img = store.attachedImage {
                 HStack {
                     Image(uiImage: img)
@@ -495,6 +549,11 @@ struct IOSChatRootView: View {
                     PhotosPicker(selection: $photoPickerItem, matching: .images) {
                         Label("Choose from Photos", systemImage: "photo.on.rectangle")
                     }
+                    Button {
+                        showDocPicker = true
+                    } label: {
+                        Label("Attach PDF / Doc / CSV (Offline Search)", systemImage: "doc.text.magnifyingglass")
+                    }
                     Divider()
                     Button {
                         store.settings.allowWebSearch.toggle()
@@ -521,6 +580,21 @@ struct IOSChatRootView: View {
                     .disabled(store.running)
 
                 Button {
+                    voice.toggleLiveVoice { spoken in
+                        store.prompt = spoken
+                        store.send { reply in
+                            voice.speakLiveReply(reply)
+                        }
+                    }
+                } label: {
+                    Image(systemName: voice.isLiveVoiceActive ? "waveform.circle.fill" : "waveform.circle")
+                        .font(.system(size: 26))
+                        .foregroundStyle(voice.isLiveVoiceActive ? .teal : .secondary)
+                }
+                .accessibilityLabel("Hands-Free Voice Chat")
+
+                Button {
+                    voice.stopLiveVoice()
                     voice.toggleDictation(currentText: store.prompt) { updated in
                         store.prompt = updated
                     }

@@ -167,8 +167,18 @@ import Speech
 
         let utterance = AVSpeechUtterance(string: String(clean.prefix(6000)))
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+        utterance.voice = Self.preferredNaturalVoice()
         speakingMessageID = messageID
         synth.speak(utterance)
+    }
+
+    static func preferredNaturalVoice() -> AVSpeechSynthesisVoice? {
+        let lang = Locale.current.identifier.replacingOccurrences(of: "_", with: "-")
+        let prefix = String(lang.prefix(2)).lowercased()
+        let voices = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.lowercased().hasPrefix(prefix) }
+        return voices.first(where: { $0.quality == .premium })
+            ?? voices.first(where: { $0.quality == .enhanced })
+            ?? AVSpeechSynthesisVoice(language: lang)
     }
 
     func stop() {
@@ -184,5 +194,168 @@ import Speech
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
         Task { @MainActor in self.speakingMessageID = nil }
+    }
+}
+
+
+// MARK: - Hands-Free Conversational Voice Chat Controller (Auto-Pause Send + Streaming Sentence TTS)
+
+@MainActor final class LiveVoiceChatController: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
+    enum Phase: String {
+        case off = "Off"
+        case listening = "Listening…"
+        case thinking = "Thinking…"
+        case speaking = "Speaking…"
+    }
+
+    @Published var isActive = false
+    @Published var phase: Phase = .off
+    @Published var liveTranscript = ""
+    @Published var statusMessage = ""
+
+    private let voice = VoiceInputController()
+    private let synth = AVSpeechSynthesizer()
+    private var silenceTimer: Task<Void, Never>? = nil
+    private var spokenOffset = 0
+    private var queuedUtterances = 0
+    private var awaitingFinalFlush = false
+    private var onSubmitPrompt: ((String) -> Void)? = nil
+
+    override init() {
+        super.init()
+        synth.delegate = self
+    }
+
+    func toggle(onSubmit: @escaping (String) -> Void) {
+        if isActive {
+            stop()
+            return
+        }
+        isActive = true
+        onSubmitPrompt = onSubmit
+        statusMessage = ""
+        startListeningTurn()
+    }
+
+    func startListeningTurn() {
+        guard isActive else { return }
+        silenceTimer?.cancel()
+        stopSpeakingOnly()
+        liveTranscript = ""
+        phase = .listening
+        statusMessage = "Listening — speak naturally, pause to send"
+
+        voice.toggle(currentText: "") { [weak self] text in
+            guard let self, self.isActive else { return }
+            self.liveTranscript = text
+            self.scheduleSilenceSubmit(latestText: text)
+        }
+    }
+
+    private func scheduleSilenceSubmit(latestText: String) {
+        silenceTimer?.cancel()
+        let trimmed = latestText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        silenceTimer = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1650))
+            guard let self, !Task.isCancelled, self.isActive, self.phase == .listening else { return }
+            let final = self.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !final.isEmpty else { return }
+            self.voice.stop()
+            self.phase = .thinking
+            self.statusMessage = "Sending: \"\(final.prefix(50))\""
+            self.spokenOffset = 0
+            self.queuedUtterances = 0
+            self.awaitingFinalFlush = true
+            self.onSubmitPrompt?(final)
+        }
+    }
+
+    func consumeStreamingDraft(_ fullDraft: String) {
+        guard isActive, phase == .thinking || phase == .speaking else { return }
+        let cleaned = SpeechReader.cleanForSpeech(fullDraft)
+        guard cleaned.count > spokenOffset + 12 else { return }
+        let startIdx = cleaned.index(cleaned.startIndex, offsetBy: min(spokenOffset, cleaned.count))
+        let tail = String(cleaned[startIdx...])
+        if let boundary = tail.lastIndex(where: { $0 == "." || $0 == "!" || $0 == "?" }) {
+            let endIdx = tail.index(after: boundary)
+            let chunk = String(tail[..<endIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if chunk.count >= 6 {
+                spokenOffset += tail.distance(from: tail.startIndex, to: endIdx)
+                enqueueSpeech(chunk)
+            }
+        }
+    }
+
+    func finishAssistantReply(_ fullText: String) {
+        guard isActive else { return }
+        let cleaned = SpeechReader.cleanForSpeech(fullText)
+        if cleaned.count > spokenOffset {
+            let startIdx = cleaned.index(cleaned.startIndex, offsetBy: min(spokenOffset, cleaned.count))
+            let remainder = String(cleaned[startIdx...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !remainder.isEmpty {
+                spokenOffset = cleaned.count
+                enqueueSpeech(remainder)
+            }
+        }
+        awaitingFinalFlush = false
+        if queuedUtterances == 0 && !synth.isSpeaking {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(350))
+                if self.isActive && self.phase != .listening {
+                    self.startListeningTurn()
+                }
+            }
+        }
+    }
+
+    func interruptAndListen() {
+        guard isActive else { return }
+        stopSpeakingOnly()
+        startListeningTurn()
+    }
+
+    private func enqueueSpeech(_ text: String) {
+        phase = .speaking
+        statusMessage = "Speaking… (click to interrupt)"
+        let u = AVSpeechUtterance(string: String(text.prefix(1200)))
+        u.rate = AVSpeechUtteranceDefaultSpeechRate
+        u.voice = SpeechReader.preferredNaturalVoice()
+        queuedUtterances += 1
+        synth.speak(u)
+    }
+
+    private func stopSpeakingOnly() {
+        if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
+        queuedUtterances = 0
+        spokenOffset = 0
+        awaitingFinalFlush = false
+    }
+
+    func stop() {
+        silenceTimer?.cancel()
+        silenceTimer = nil
+        voice.stop()
+        stopSpeakingOnly()
+        isActive = false
+        phase = .off
+        liveTranscript = ""
+        statusMessage = ""
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        Task { @MainActor in
+            self.queuedUtterances = max(0, self.queuedUtterances - 1)
+            if self.isActive && self.queuedUtterances == 0 && !self.awaitingFinalFlush && !synthesizer.isSpeaking {
+                try? await Task.sleep(for: .milliseconds(350))
+                if self.isActive && self.phase == .speaking {
+                    self.startListeningTurn()
+                }
+            }
+        }
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        Task { @MainActor in self.queuedUtterances = 0 }
     }
 }

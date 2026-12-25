@@ -4,6 +4,33 @@ import WebKit
 
 // MARK: - Browser Agent Models
 
+struct BrowserBookmark: Codable, Identifiable, Hashable, Sendable {
+    var id = UUID()
+    var title: String
+    var url: String
+    var icon: String = "globe"
+
+    static let defaults: [BrowserBookmark] = [
+        BrowserBookmark(id: UUID(uuidString: "22222222-2222-2222-2222-222222222201")!, title: "Amazon Orders", url: "https://www.amazon.com/gp/css/order-history", icon: "shippingbox"),
+        BrowserBookmark(id: UUID(uuidString: "22222222-2222-2222-2222-222222222202")!, title: "Google", url: "https://www.google.com", icon: "magnifyingglass"),
+        BrowserBookmark(id: UUID(uuidString: "22222222-2222-2222-2222-222222222203")!, title: "Gmail", url: "https://mail.google.com", icon: "envelope"),
+        BrowserBookmark(id: UUID(uuidString: "22222222-2222-2222-2222-222222222204")!, title: "GitHub", url: "https://github.com", icon: "chevron.left.forwardslash.chevron.right")
+    ]
+}
+
+@MainActor
+final class BrowserTabItem: Identifiable, ObservableObject {
+    let id = UUID()
+    let webView: WKWebView
+    @Published var title: String = "New Tab"
+    @Published var urlString: String = ""
+    @Published var hasLoadedPage: Bool = false
+
+    init(webView: WKWebView) {
+        self.webView = webView
+    }
+}
+
 struct BrowserVisit: Identifiable, Hashable, Sendable {
     var id = UUID()
     var url: String
@@ -27,8 +54,16 @@ enum BrowserUserDecision: Sendable {
 // MARK: - Live Persistent Agent Browser Controller (WKWebView)
 
 @MainActor
-final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
-    let webView: WKWebView
+final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+    @Published var tabs: [BrowserTabItem] = []
+    @Published var activeTabID: UUID = UUID()
+    @Published var bookmarks: [BrowserBookmark] = []
+    @Published var lastDownloadNotice: String? = nil
+
+    var webView: WKWebView {
+        if let active = tabs.first(where: { $0.id == activeTabID }) { return active.webView }
+        return tabs[0].webView
+    }
 
     @Published var currentURLString: String = ""
     @Published var addressBarText: String = ""
@@ -55,6 +90,8 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
     private var urlObservation: NSKeyValueObservation?
     private var loadingObservation: NSKeyValueObservation?
 
+    private let sharedConfig: WKWebViewConfiguration
+
     override init() {
         let config = WKWebViewConfiguration()
         #if QA
@@ -66,28 +103,163 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
         config.defaultWebpagePreferences.preferredContentMode = .desktop
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.applicationNameForUserAgent = "Version/18.6 Safari/605.1.15"
+        self.sharedConfig = config
 
         let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 820, height: 700), configuration: config)
         wv.allowsBackForwardNavigationGestures = true
-        self.webView = wv
+        let initialTab = BrowserTabItem(webView: wv)
 
         super.init()
+        self.tabs = [initialTab]
+        self.activeTabID = initialTab.id
+        if let data = try? Data(contentsOf: KnowledgeStore.bookmarksURL),
+           let saved = try? JSONDecoder().decode([BrowserBookmark].self, from: data), !saved.isEmpty {
+            self.bookmarks = saved
+        } else {
+            self.bookmarks = BrowserBookmark.defaults
+        }
         wv.navigationDelegate = self
         wv.uiDelegate = self
         setupObservations()
     }
 
+    // MARK: - Multi-Tab Management & Quick Bookmarks
+
+    @discardableResult
+    func newTab(url: String? = nil, switchTo: Bool = true) -> BrowserTabItem {
+        let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 820, height: 700), configuration: sharedConfig)
+        wv.allowsBackForwardNavigationGestures = true
+        wv.navigationDelegate = self
+        wv.uiDelegate = self
+        let tab = BrowserTabItem(webView: wv)
+        tabs.append(tab)
+        if switchTo {
+            selectTab(id: tab.id)
+        }
+        if let url, let normalized = Self.normalizeURL(url) {
+            tab.hasLoadedPage = true
+            tab.urlString = normalized.absoluteString
+            if switchTo {
+                hasLoadedPage = true
+                addressBarText = normalized.absoluteString
+            }
+            wv.load(URLRequest(url: normalized))
+        }
+        return tab
+    }
+
+    func selectTab(id: UUID) {
+        guard let target = tabs.first(where: { $0.id == id }) else { return }
+        activeTabID = target.id
+        let wv = target.webView
+        currentURLString = wv.url?.absoluteString ?? target.urlString
+        addressBarText = currentURLString == "about:blank" ? "" : currentURLString
+        pageTitle = (wv.title?.isEmpty == false) ? (wv.title ?? "") : target.title
+        hasLoadedPage = target.hasLoadedPage || (!currentURLString.isEmpty && currentURLString != "about:blank")
+        isLoading = wv.isLoading
+        loadProgress = wv.estimatedProgress
+        canGoBack = wv.canGoBack
+        canGoForward = wv.canGoForward
+        setupObservations()
+    }
+
+    func closeTab(id: UUID) {
+        guard tabs.count > 1 else {
+            // Reset single remaining tab back to start page
+            tabs[0].hasLoadedPage = false
+            tabs[0].title = "New Tab"
+            tabs[0].urlString = ""
+            hasLoadedPage = false
+            currentURLString = ""
+            addressBarText = ""
+            pageTitle = ""
+            tabs[0].webView.loadHTMLString("", baseURL: nil)
+            return
+        }
+        guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
+        tabs[idx].webView.stopLoading()
+        tabs.remove(at: idx)
+        if activeTabID == id {
+            let nextIdx = min(idx, tabs.count - 1)
+            selectTab(id: tabs[nextIdx].id)
+        }
+    }
+
+    func addBookmarkForCurrentPage() {
+        guard !currentURLString.isEmpty, currentURLString != "about:blank" else { return }
+        guard !bookmarks.contains(where: { $0.url == currentURLString }) else { return }
+        let label = pageTitle.isEmpty ? (URL(string: currentURLString)?.host ?? "Site") : String(pageTitle.prefix(26))
+        bookmarks.append(BrowserBookmark(title: label, url: currentURLString, icon: "bookmark.fill"))
+        saveBookmarks()
+    }
+
+    func removeBookmark(id: UUID) {
+        bookmarks.removeAll { $0.id == id }
+        saveBookmarks()
+    }
+
+    private func saveBookmarks() {
+        #if !QA
+        if let data = try? JSONEncoder().encode(bookmarks) {
+            try? data.write(to: KnowledgeStore.bookmarksURL, options: .atomic)
+        }
+        #endif
+    }
+
+    func listTabsForAgent() -> (ok: Bool, output: String, summary: String) {
+        let lines = tabs.enumerated().map { idx, tab in
+            let marker = tab.id == activeTabID ? " (ACTIVE)" : ""
+            let title = tab.webView.title?.isEmpty == false ? tab.webView.title! : tab.title
+            let url = tab.webView.url?.absoluteString ?? tab.urlString
+            return "[\(idx + 1)]\(marker) \(title) — \(url.isEmpty ? "empty" : url)"
+        }
+        return (true, "Open Browser Tabs (\(tabs.count)):\n" + lines.joined(separator: "\n"), "Listed \(tabs.count) tabs")
+    }
+
+    func openNewTabForAgent(url: String) async -> (ok: Bool, output: String, summary: String, needsUserAction: Bool, authReason: String) {
+        _ = newTab(url: nil, switchTo: true)
+        return await openURLForAgent(url)
+    }
+
+    func switchTabForAgent(tabNumber: Int) async -> (ok: Bool, output: String, summary: String) {
+        let idx = tabNumber - 1
+        guard idx >= 0 && idx < tabs.count else {
+            return (false, "Tab #\(tabNumber) does not exist. Currently open tabs: 1..\(tabs.count).", "Invalid tab #\(tabNumber)")
+        }
+        selectTab(id: tabs[idx].id)
+        let snap = await inspectCurrentPage()
+        return (true, "Switched to Tab #\(tabNumber).\n\n\(snap.formatted)", "Switched to tab #\(tabNumber)")
+    }
+
     private func setupObservations() {
-        progressObservation = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] wv, _ in
+        progressObservation?.invalidate()
+        titleObservation?.invalidate()
+        urlObservation?.invalidate()
+        loadingObservation?.invalidate()
+        let activeWV = webView
+        progressObservation = activeWV.observe(\.estimatedProgress, options: [.new]) { [weak self] wv, _ in
             Task { @MainActor in self?.loadProgress = wv.estimatedProgress }
         }
-        titleObservation = webView.observe(\.title, options: [.new]) { [weak self] wv, _ in
-            Task { @MainActor in self?.pageTitle = wv.title ?? "" }
+        titleObservation = activeWV.observe(\.title, options: [.new]) { [weak self] wv, _ in
+            Task { @MainActor in
+                let t = wv.title ?? ""
+                self?.pageTitle = t
+                if let tab = self?.tabs.first(where: { $0.webView === wv }), !t.isEmpty {
+                    tab.title = t
+                }
+            }
         }
-        urlObservation = webView.observe(\.url, options: [.new]) { [weak self] wv, _ in
+        urlObservation = activeWV.observe(\.url, options: [.new]) { [weak self] wv, _ in
             Task { @MainActor in
                 let s = wv.url?.absoluteString ?? ""
                 self?.currentURLString = s
+                if let tab = self?.tabs.first(where: { $0.webView === wv }) {
+                    tab.urlString = s
+                    if !s.isEmpty && s != "about:blank" {
+                        tab.hasLoadedPage = true
+                        if tab.title == "New Tab", let host = wv.url?.host { tab.title = host }
+                    }
+                }
                 if !s.isEmpty && s != "about:blank" {
                     self?.addressBarText = s
                     self?.hasLoadedPage = true
@@ -96,7 +268,7 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
                 self?.canGoForward = wv.canGoForward
             }
         }
-        loadingObservation = webView.observe(\.isLoading, options: [.new]) { [weak self] wv, _ in
+        loadingObservation = activeWV.observe(\.isLoading, options: [.new]) { [weak self] wv, _ in
             Task { @MainActor in
                 self?.isLoading = wv.isLoading
                 self?.canGoBack = wv.canGoBack
@@ -408,12 +580,53 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
                     "required": ["message"]
                 ]
             ]
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "browser_new_tab",
+                "description": "Open a URL in a NEW tab inside LambDa's multi-tab Browser pane (great for comparing two products, flights, or pages side-by-side without losing the current tab).",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "url": ["type": "string", "description": "Website URL to open in a new tab"]
+                    ],
+                    "required": ["url"]
+                ]
+            ]
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "browser_switch_tab",
+                "description": "Switch to an open browser tab by its 1-based tab number (e.g. 1, 2) and inspect its page.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "tab_number": ["type": "integer", "description": "1-based tab index from browser_list_tabs"]
+                    ],
+                    "required": ["tab_number"]
+                ]
+            ]
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "browser_list_tabs",
+                "description": "List all currently open tabs in LambDa's Browser pane with their 1-based numbers, titles, and URLs.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [:],
+                    "required": []
+                ]
+            ]
         ]
     ]
 
     nonisolated static let toolNames: Set<String> = [
         "browser_open", "browser_inspect", "browser_click", "browser_type",
-        "browser_select", "browser_scroll", "browser_back", "browser_wait_for_user"
+        "browser_select", "browser_scroll", "browser_back", "browser_wait_for_user",
+        "browser_new_tab", "browser_switch_tab", "browser_list_tabs"
     ]
 
     // MARK: - Agent Tool Execution Methods
@@ -826,12 +1039,49 @@ final class AgentBrowserController: NSObject, ObservableObject, WKNavigationDele
             decisionHandler(.allow)
             return
         }
+        if navigationAction.shouldPerformDownload {
+            decisionHandler(.download)
+            return
+        }
         let scheme = (url.scheme ?? "").lowercased()
         if scheme == "https" || scheme == "http" || scheme == "about" || scheme == "blob" {
             decisionHandler(.allow)
         } else {
             decisionHandler(.cancel)
         }
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
+        let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory
+        let safe = URL(fileURLWithPath: suggestedFilename).lastPathComponent
+        var dst = downloads.appending(path: safe.isEmpty ? "download" : safe)
+        if FileManager.default.fileExists(atPath: dst.path) {
+            let stem = dst.deletingPathExtension().lastPathComponent
+            let ext = dst.pathExtension
+            dst = downloads.appending(path: "\(stem)-\(Int(Date().timeIntervalSince1970))" + (ext.isEmpty ? "" : ".\(ext)"))
+        }
+        lastDownloadNotice = "Downloading \(dst.lastPathComponent) to Downloads…"
+        completionHandler(dst)
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        lastDownloadNotice = "Saved download to ~/Downloads"
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(4))
+            if self.lastDownloadNotice?.contains("Saved download") == true { self.lastDownloadNotice = nil }
+        }
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        lastDownloadNotice = "Download failed: \(error.localizedDescription)"
     }
 
     // Open target="_blank" links in the same live pane so clicks never vanish!
@@ -1315,6 +1565,7 @@ struct AgentWebViewHost: NSViewRepresentable {
 
     func updateNSView(_ container: NSView, context: Context) {
         if webView.superview !== container {
+            for sub in container.subviews { sub.removeFromSuperview() }
             webView.removeFromSuperview()
             container.addSubview(webView)
             NSLayoutConstraint.activate([
@@ -1334,7 +1585,55 @@ struct AgentBrowserPaneView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Compact Browser Toolbar (Back / Forward / Reload / URL Bar / Menu)
+            // Multi-Tab Strip
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(browser.tabs) { tab in
+                        let active = tab.id == browser.activeTabID
+                        HStack(spacing: 5) {
+                            Image(systemName: tab.hasLoadedPage ? "globe" : "plus.square")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(active ? .primary : .secondary)
+                            Text(tab.title.isEmpty ? "New Tab" : tab.title)
+                                .font(.system(size: 11, weight: active ? .semibold : .regular))
+                                .lineLimit(1)
+                                .frame(maxWidth: 120, alignment: .leading)
+                            Button {
+                                browser.closeTab(id: tab.id)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(active ? CodexTheme.elevatedBg : CodexTheme.cardBg.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? CodexTheme.border : Color.clear, lineWidth: 1))
+                        .contentShape(Rectangle())
+                        .onTapGesture { browser.selectTab(id: tab.id) }
+                    }
+                    Button {
+                        browser.newTab()
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 22, height: 22)
+                            .background(CodexTheme.subtleHover, in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+                    .help("New browser tab")
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+            }
+            .background(CodexTheme.inspectorBg)
+
+            Divider().opacity(0.5)
+
+            // Compact Browser Toolbar (Back / Forward / Reload / URL Bar / Bookmark / Menu)
             HStack(spacing: 6) {
                 Button { browser.goBack() } label: {
                     Image(systemName: "chevron.left")
@@ -1380,6 +1679,19 @@ struct AgentBrowserPaneView: View {
                 .padding(.vertical, 4.5)
                 .background(CodexTheme.cardBg, in: RoundedRectangle(cornerRadius: 7))
                 .overlay(RoundedRectangle(cornerRadius: 7).stroke(CodexTheme.border, lineWidth: 1))
+
+                Button {
+                    browser.addBookmarkForCurrentPage()
+                } label: {
+                    let isSaved = browser.bookmarks.contains(where: { $0.url == browser.currentURLString })
+                    Image(systemName: isSaved ? "star.fill" : "star")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(isSaved ? .yellow : .secondary)
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.plain)
+                .disabled(!browser.hasLoadedPage)
+                .help("Bookmark this page")
 
                 Menu {
                     if let onAttachScreenshot, browser.hasLoadedPage {
@@ -1434,6 +1746,48 @@ struct AgentBrowserPaneView: View {
                     .progressViewStyle(.linear)
                     .tint(.blue)
                     .frame(height: 2)
+            }
+
+            // Quick Bookmarks Strip
+            if !browser.bookmarks.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(browser.bookmarks) { bm in
+                            Button {
+                                browser.navigateManual(bm.url)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: bm.icon).font(.system(size: 9.5)).foregroundStyle(.secondary)
+                                    Text(bm.title).font(.system(size: 10.5, weight: .medium)).lineLimit(1)
+                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(CodexTheme.subtleHover, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button("Open in New Tab") { browser.newTab(url: bm.url) }
+                                Button("Remove Bookmark", role: .destructive) { browser.removeBookmark(id: bm.id) }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                }
+                .background(CodexTheme.inspectorBg)
+            }
+
+            if let dlNotice = browser.lastDownloadNotice {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.down.circle.fill").foregroundStyle(.blue).font(.caption)
+                    Text(dlNotice).font(.system(size: 11)).foregroundStyle(.secondary)
+                    Spacer()
+                    Button { browser.lastDownloadNotice = nil } label: { Image(systemName: "xmark").font(.caption2) }
+                        .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Color.blue.opacity(0.08))
             }
 
             Divider()

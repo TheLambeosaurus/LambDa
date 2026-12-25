@@ -232,6 +232,9 @@ struct IOSMessage: Identifiable, Codable, Sendable {
     var content: String
     var thinking: String? = nil
     var imageBase64: String? = nil
+    var generatedImageBase64: String? = nil
+    var generatedImageTitle: String? = nil
+    var generatedImageSource: String? = nil
     var modelLabel: String? = nil
     var sources: [IOSWebSource]? = nil
     var createdAt: Date = Date()
@@ -241,6 +244,7 @@ struct IOSChat: Identifiable, Codable, Sendable {
     var id = UUID()
     var messages: [IOSMessage] = []
     var customTitle: String? = nil
+    var ragDocuments: [IndexedDocument]? = nil
     var isPinned: Bool = false
     var updatedAt: Date = Date()
 
@@ -316,6 +320,18 @@ enum IOSStorage {
     static var chatsBackupURL: URL { folder.appending(path: "chats.json.bak") }
     static var settingsURL: URL { folder.appending(path: "settings.json") }
     static var keysURL: URL { folder.appending(path: "keys.json") }
+    static var memoriesURL: URL { folder.appending(path: "memories.json") }
+
+    static func loadMemories() -> [MemoryItem] {
+        guard let data = try? Data(contentsOf: memoriesURL),
+              let list = try? JSONDecoder().decode([MemoryItem].self, from: data) else { return [] }
+        return list
+    }
+
+    static func saveMemories(_ items: [MemoryItem]) {
+        guard let data = try? JSONEncoder().encode(items) else { return }
+        try? data.write(to: memoriesURL, options: [.atomic, .completeFileProtection])
+    }
 
     static func loadChatsWithBackupRecovery() -> [IOSChat] {
         if let data = try? Data(contentsOf: chatsURL),
